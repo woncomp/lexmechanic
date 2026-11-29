@@ -148,6 +148,17 @@ impl VsCodeAgents {
         }
     }
 
+    /// The catalog record for a session, when the agent host's catalog knows it.
+    fn record_of(&self, native: &str) -> Result<Record> {
+        Ok(self
+            .records
+            .lock()
+            .map_err(|_| anyhow::anyhow!("VS Code Agents metadata reader failed"))?
+            .get(native)
+            .cloned()
+            .unwrap_or_default())
+    }
+
     /// The session's candidate, and a warning when its history could not be completed.
     fn build_candidate(
         &self,
@@ -314,13 +325,7 @@ impl AgentAdapter for VsCodeAgents {
     }
 
     fn summarize(&self, candidate: &Candidate, cancel: &Cancellation) -> Result<Session> {
-        let record = self
-            .records
-            .lock()
-            .map_err(|_| anyhow::anyhow!("VS Code Agents metadata reader failed"))?
-            .get(&candidate.key.native)
-            .cloned()
-            .unwrap_or_default();
+        let record = self.record_of(&candidate.key.native)?;
         if candidate.size == 0 && !is_transcript(&candidate.events_path) {
             return Ok(Self::unavailable(candidate, record));
         }
@@ -337,6 +342,15 @@ impl AgentAdapter for VsCodeAgents {
         // The transcript knows the working directory in the same form as the other agents.
         session.workspace = session.workspace.or(record.workspace);
         Ok(session)
+    }
+
+    fn refresh(&self, session: &mut Session) -> Result<()> {
+        let record = self.record_of(&session.candidate.key.native)?;
+        if let Some(title) = record.title {
+            session.name = title;
+        }
+        session.workspace = session.workspace.take().or(record.workspace);
+        Ok(())
     }
 
     fn read_batch(

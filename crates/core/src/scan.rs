@@ -192,6 +192,46 @@ fn scan_source(
     let mut queue = VecDeque::new();
     for candidate in candidates {
         cancel.check()?;
+        let known = writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Index writer failed"))?
+            .session(&candidate.key.storage_key())?;
+        // Transcript unchanged since it was fully indexed: re-reading it (summarize
+        // and the body batches) cannot produce anything new, and for snapshot
+        // transcripts that re-read is the expensive part of the scan. Only metadata
+        // that does not come from the transcript file (e.g. the agent's own name for
+        // the session) may have changed.
+        if let Some(known) = known.as_ref().filter(|known| {
+            known.candidate.modified_ns == candidate.modified_ns
+                && known.candidate.size == candidate.size
+                && known.candidate.file_identity == candidate.file_identity
+                && known.indexed
+                && known.available
+        }) {
+            let mut session = known.clone();
+            // A refresh failure (e.g. the agent's bookkeeping no longer knows the
+            // session) falls through to the full summarize path below.
+            if adapter.refresh(&mut session).is_ok() {
+                let mut store = writer
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Index writer failed"))?;
+                store.upsert_session(&session)?;
+                drop(store);
+                send(sender, ScanEvent::Session(Box::new(session)), cancel)?;
+                progress.indexable += 1;
+                progress.indexed += 1;
+                progress.scanned += 1;
+                send(
+                    sender,
+                    ScanEvent::Progress {
+                        source: adapter.source().id.clone(),
+                        progress: progress.clone(),
+                    },
+                    cancel,
+                )?;
+                continue;
+            }
+        }
         match adapter.summarize(&candidate, cancel) {
             Ok(mut session) => {
                 let mut store = writer

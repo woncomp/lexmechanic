@@ -556,6 +556,16 @@ impl Codex {
             titles: Mutex::new(HashMap::new()),
         })
     }
+
+    /// The name Codex's own bookkeeping gives the thread, if any.
+    fn title_of(&self, native: &str) -> Result<Option<String>> {
+        Ok(self
+            .titles
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Codex name reader failed"))?
+            .get(native)
+            .cloned())
+    }
 }
 
 impl AgentAdapter for Codex {
@@ -637,14 +647,16 @@ impl AgentAdapter for Codex {
     }
 
     fn summarize(&self, candidate: &Candidate, cancel: &Cancellation) -> Result<Session> {
-        let name = self
-            .titles
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Codex name reader failed"))?
-            .get(&candidate.key.native)
-            .cloned();
+        let name = self.title_of(&candidate.key.native)?;
         let (base, _) = self.files.base(&candidate.events_path, false)?;
         jsonl::summarize::<Rollout>(candidate, &base, name, cancel)
+    }
+
+    fn refresh(&self, session: &mut Session) -> Result<()> {
+        if let Some(title) = self.title_of(&session.candidate.key.native)? {
+            session.name = title;
+        }
+        Ok(())
     }
 
     fn read_batch(

@@ -84,6 +84,16 @@ impl VsCode {
         Ok(adapter)
     }
 
+    fn metadata_of(&self, native: &str) -> Result<Metadata> {
+        Ok(self
+            .records
+            .lock()
+            .map_err(|_| anyhow::anyhow!("VS Code metadata reader failed"))?
+            .get(native)
+            .cloned()
+            .unwrap_or_default())
+    }
+
     fn transcript(&self, candidate: &Candidate, cancel: &Cancellation) -> Result<Arc<Transcript>> {
         cancel.check()?;
         if let Some((cached, transcript)) = self
@@ -240,13 +250,7 @@ impl AgentAdapter for VsCode {
 
     fn summarize(&self, candidate: &Candidate, cancel: &Cancellation) -> Result<Session> {
         let transcript = self.transcript(candidate, cancel)?;
-        let record = self
-            .records
-            .lock()
-            .map_err(|_| anyhow::anyhow!("VS Code metadata reader failed"))?
-            .get(&candidate.key.native)
-            .cloned()
-            .unwrap_or_default();
+        let record = self.metadata_of(&candidate.key.native)?;
         let messages = messages(&transcript.state, cancel)?;
         let name = record
             .title
@@ -294,6 +298,17 @@ impl AgentAdapter for VsCode {
             available: true,
             content_error: None,
         })
+    }
+
+    fn refresh(&self, session: &mut Session) -> Result<()> {
+        let record = self.metadata_of(&session.candidate.key.native)?;
+        if let Some(title) = record.title {
+            session.name = title;
+        }
+        if let Some(workspace) = record.workspace {
+            session.workspace = Some(workspace);
+        }
+        Ok(())
     }
 
     fn read_batch(

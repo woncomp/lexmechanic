@@ -139,6 +139,12 @@ pub trait AgentAdapter: Send + Sync + 'static {
     }
     fn discover(&self, cancel: &Cancellation) -> anyhow::Result<Discovery>;
     fn summarize(&self, candidate: &Candidate, cancel: &Cancellation) -> anyhow::Result<Session>;
+    /// Cheap per-scan refresh of metadata that does not come from the transcript
+    /// file itself (e.g. display names from the agent's own state database),
+    /// called for sessions whose transcript metadata is unchanged. Default: no-op.
+    fn refresh(&self, _session: &mut Session) -> anyhow::Result<()> {
+        Ok(())
+    }
     fn read_batch(
         &self,
         candidate: &Candidate,

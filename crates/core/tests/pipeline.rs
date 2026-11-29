@@ -1,12 +1,22 @@
 use lexmechanic_core::{
     agents::{AgentAdapter, copilot_cli::CopilotCli},
     model::*,
+    scan::ScanEvent,
     search::{HitKind, SearchCursor, SearchHit, SearchQuery, find_ranges},
     snapshot::SearchSnapshot,
     store::Store,
 };
 use serde_json::{Value, json};
-use std::{fs, io::Write};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 use tempfile::TempDir;
 
 struct Fixture {
@@ -861,4 +871,127 @@ fn live_search_covers_whole_indexed_sessions_only() {
         })
         .unwrap();
     assert_eq!(reported, 1);
+}
+
+struct Counting {
+    adapter: CopilotCli,
+    summarizes: Arc<AtomicUsize>,
+    refreshes: Arc<AtomicUsize>,
+}
+
+impl AgentAdapter for Counting {
+    fn source(&self) -> &Source {
+        self.adapter.source()
+    }
+    fn discover(&self, cancel: &Cancellation) -> anyhow::Result<Discovery> {
+        self.adapter.discover(cancel)
+    }
+    fn summarize(&self, candidate: &Candidate, cancel: &Cancellation) -> anyhow::Result<Session> {
+        self.summarizes.fetch_add(1, Ordering::Relaxed);
+        self.adapter.summarize(candidate, cancel)
+    }
+    fn read_batch(
+        &self,
+        candidate: &Candidate,
+        cursor: u64,
+        budget: usize,
+        cancel: &Cancellation,
+    ) -> anyhow::Result<ReadBatch> {
+        self.adapter.read_batch(candidate, cursor, budget, cancel)
+    }
+    fn refresh(&self, session: &mut Session) -> anyhow::Result<()> {
+        self.refreshes.fetch_add(1, Ordering::Relaxed);
+        session.name = "Externally refreshed".into();
+        Ok(())
+    }
+}
+
+fn run_scan(database: &Path, adapter: Arc<Counting>) {
+    let scan = lexmechanic_core::scan::start(vec![adapter], database.to_path_buf()).unwrap();
+    while let Ok(event) = scan.events.recv_timeout(Duration::from_secs(10)) {
+        match event {
+            ScanEvent::Finished {
+                error: Some(error),
+                ..
+            } => panic!("{error}"),
+            ScanEvent::Finished { .. } => break,
+            ScanEvent::Diagnostic(error) => panic!("{}", error.description),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn unchanged_sessions_skip_summarize_and_still_refresh_external_names() {
+    let fixture = Fixture::new();
+    fixture.session(A, &[start(), msg("user.message", "", "durable body")]);
+    let counting = Arc::new(Counting {
+        adapter: fixture.adapter.clone(),
+        summarizes: Arc::new(AtomicUsize::new(0)),
+        refreshes: Arc::new(AtomicUsize::new(0)),
+    });
+    let summarizes = counting.summarizes.clone();
+    let refreshes = counting.refreshes.clone();
+    run_scan(&fixture.database, counting);
+    assert_eq!(summarizes.load(Ordering::Relaxed), 1);
+    assert_eq!(refreshes.load(Ordering::Relaxed), 0);
+
+    let counting = Arc::new(Counting {
+        adapter: fixture.adapter.clone(),
+        summarizes: Arc::new(AtomicUsize::new(0)),
+        refreshes: Arc::new(AtomicUsize::new(0)),
+    });
+    let summarizes = counting.summarizes.clone();
+    let refreshes = counting.refreshes.clone();
+    run_scan(&fixture.database, counting);
+    assert_eq!(summarizes.load(Ordering::Relaxed), 0, "unchanged session");
+    assert_eq!(refreshes.load(Ordering::Relaxed), 1);
+
+    let store = Store::open(&fixture.database).unwrap();
+    let sessions = store.sessions(TimeMode::Latest).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].name, "Externally refreshed");
+    assert!(sessions[0].indexed);
+    let hits = store
+        .search_page(
+            &SearchQuery {
+                text: "durable".into(),
+                ..Default::default()
+            },
+            SearchCursor::default(),
+            &Cancellation::default(),
+        )
+        .unwrap();
+    assert_eq!(hits.hits.len(), 1, "indexed bodies survive the fast path");
+}
+
+#[test]
+fn unavailable_sessions_take_the_full_summarize_path_and_recover() {
+    let fixture = Fixture::new();
+    let candidate = fixture.session(A, &[start(), msg("user.message", "", "back again")]);
+    let mut store = Store::open(&fixture.database).unwrap();
+    let mut session = fixture.index(&mut store, &candidate);
+    session.available = false;
+    session.indexed = false;
+    store.upsert_session(&session).unwrap();
+    drop(store);
+
+    let counting = Arc::new(Counting {
+        adapter: fixture.adapter.clone(),
+        summarizes: Arc::new(AtomicUsize::new(0)),
+        refreshes: Arc::new(AtomicUsize::new(0)),
+    });
+    let summarizes = counting.summarizes.clone();
+    let refreshes = counting.refreshes.clone();
+    run_scan(&fixture.database, counting);
+    assert_eq!(summarizes.load(Ordering::Relaxed), 1);
+    assert_eq!(refreshes.load(Ordering::Relaxed), 0);
+
+    let sessions = Store::open(&fixture.database)
+        .unwrap()
+        .sessions(TimeMode::Latest)
+        .unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert!(sessions[0].available);
+    assert!(sessions[0].indexed);
 }

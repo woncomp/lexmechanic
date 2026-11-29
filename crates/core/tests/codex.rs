@@ -335,3 +335,62 @@ fn scan_indexes_the_threads_without_writing_the_codex_files() {
     assert_eq!(page.hits.len(), 2);
     assert_eq!(fs::read(&state).unwrap(), before);
 }
+
+#[test]
+fn rename_in_bookkeeping_reaches_the_index_without_reindexing_the_transcript() {
+    let fixtures = Fixtures::new();
+    // First scan indexes the transcripts under their current bookkeeping names.
+    let adapter = Arc::new(Codex::new(&fixtures.home).unwrap());
+    let scan = scan::start(vec![adapter], fixtures.index.clone()).unwrap();
+    while let Ok(event) = scan.events.recv_timeout(Duration::from_secs(10)) {
+        match event {
+            ScanEvent::Finished {
+                error: Some(error),
+                ..
+            } => panic!("{error}"),
+            ScanEvent::Finished { .. } => break,
+            _ => {}
+        }
+    }
+    let sessions = Store::open(&fixtures.index)
+        .unwrap()
+        .sessions(TimeMode::Latest)
+        .unwrap();
+    let user = sessions
+        .iter()
+        .find(|session| session.candidate.key.native == USER)
+        .unwrap();
+    assert_eq!(user.name, "Renamed in app");
+    assert!(user.indexed);
+
+    // Renaming in Codex touches only the bookkeeping files, not the rollout.
+    fs::write(
+        fixtures.home.join("session_index.jsonl"),
+        format!("{}\n", json!({"id": USER, "thread_name": "Fresh rename"})),
+    )
+    .unwrap();
+
+    let adapter = Arc::new(Codex::new(&fixtures.home).unwrap());
+    let scan = scan::start(vec![adapter], fixtures.index.clone()).unwrap();
+    while let Ok(event) = scan.events.recv_timeout(Duration::from_secs(10)) {
+        match event {
+            ScanEvent::Finished {
+                error: Some(error),
+                ..
+            } => panic!("{error}"),
+            ScanEvent::Finished { .. } => break,
+            _ => {}
+        }
+    }
+    let sessions = Store::open(&fixtures.index)
+        .unwrap()
+        .sessions(TimeMode::Latest)
+        .unwrap();
+    let user = sessions
+        .iter()
+        .find(|session| session.candidate.key.native == USER)
+        .unwrap();
+    assert_eq!(user.name, "Fresh rename");
+    assert!(user.indexed);
+    assert!(user.available);
+}

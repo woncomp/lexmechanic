@@ -122,6 +122,18 @@ impl CopilotApp {
             .cloned()
             .context("Copilot App session is no longer registered")
     }
+
+    /// The display name the app's own bookkeeping gives the session, if any.
+    fn name_of(record: &AppRecord) -> Option<String> {
+        if record.names.len() == 1 {
+            record.names.first().cloned()
+        } else {
+            record.title
+                .as_ref()
+                .filter(|title| !title.trim().is_empty())
+                .cloned()
+        }
+    }
 }
 
 impl AgentAdapter for CopilotApp {
@@ -257,11 +269,7 @@ impl AgentAdapter for CopilotApp {
 
     fn summarize(&self, candidate: &Candidate, cancel: &Cancellation) -> Result<Session> {
         let record = self.record(&candidate.key.native)?;
-        let name = if record.names.len() == 1 {
-            record.names.first().cloned()
-        } else {
-            record.title.filter(|title| !title.trim().is_empty())
-        };
+        let name = Self::name_of(&record);
         let mut session = if candidate.events_path.is_file() {
             copilot_cli::summarize_log(candidate, name.clone(), cancel)?
         } else {
@@ -287,6 +295,24 @@ impl AgentAdapter for CopilotApp {
             .or(record.workspace)
             .or(session.workspace);
         Ok(session)
+    }
+
+    fn refresh(&self, session: &mut Session) -> Result<()> {
+        let record = self.record(&session.candidate.key.native)?;
+        if let Some(name) = Self::name_of(&record) {
+            session.name = name;
+        }
+        let directory = session
+            .candidate
+            .events_path
+            .parent()
+            .context("Invalid Copilot App transcript location")?;
+        let cwd = copilot_cli::WorkspaceMetadata::read(directory)?.cwd;
+        session.workspace = cwd
+            .filter(|path| !path.is_empty())
+            .or(record.workspace)
+            .or_else(|| session.workspace.take());
+        Ok(())
     }
 
     fn read_batch(

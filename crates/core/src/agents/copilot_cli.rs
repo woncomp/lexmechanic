@@ -314,6 +314,25 @@ impl AgentAdapter for CopilotCli {
         summarize_log(candidate, metadata.name, cancel)
     }
 
+    fn refresh(&self, session: &mut Session) -> Result<()> {
+        let directory = session
+            .candidate
+            .events_path
+            .parent()
+            .context("Invalid Copilot session location")?;
+        let metadata = WorkspaceMetadata::read(directory)?;
+        // A session whose sidecar no longer names the CLI client falls through to
+        // the full summarize path, which reports it as moved away.
+        anyhow::ensure!(
+            metadata.continued_in_cli() || metadata.originated_in_cli(),
+            "Not a Copilot CLI session (neither client_name nor last_client_name is github/cli)"
+        );
+        if let Some(name) = metadata.name.filter(|name| !name.trim().is_empty()) {
+            session.name = name;
+        }
+        Ok(())
+    }
+
     fn read_batch(
         &self,
         candidate: &Candidate,
