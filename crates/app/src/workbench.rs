@@ -3,7 +3,7 @@ use crate::{
     persistence::{ReadingPosition, Settings},
     runtime::SEARCH_HIT_LIMIT,
     runtime::{Event, Runtime},
-    session_table::{DATE_COLUMN, SessionTable, migrate_widths},
+    session_table::{DATE_COLUMN, SORT_SELECTOR_HEADER_WIDTH, SessionTable, migrate_widths},
     tabs::Tabs,
 };
 use agent_chat_reader_core::{
@@ -1266,48 +1266,71 @@ impl Workbench {
         cx.notify();
     }
 
-    fn change_mode(&mut self, cx: &mut Context<Self>) {
-        self.settings.mode = match self.settings.mode {
-            TimeMode::Latest => TimeMode::FirstAssistant,
-            TimeMode::FirstAssistant => TimeMode::Latest,
-        };
+    pub(crate) fn set_time_sort(
+        &mut self,
+        mode: TimeMode,
+        descending: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mode_changed = self.settings.mode != mode;
+        self.settings.mode = mode;
         self.table.update(cx, |table, cx| {
             SessionTable::update_rows(
                 table,
                 |data| {
-                    data.mode = self.settings.mode;
+                    data.mode = mode;
                     data.sort_column = DATE_COLUMN;
-                    data.descending = true;
+                    data.descending = descending;
                     data.sort();
                 },
                 cx,
             );
         });
         self.save_due = Some(Instant::now() + Duration::from_secs(1));
-        if self.search_mode {
+        if mode_changed && self.search_mode {
             self.queue_search(cx);
         }
         cx.notify();
     }
 
-    pub fn sort_table(&mut self, column: usize, descending: bool, cx: &mut Context<Self>) {
-        // The delegate invokes this while borrowed; defer updating its entity.
+    fn render_time_sort_selector(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (label, selected) = {
+            let table = self.table.read(cx);
+            (
+                table.delegate().sort_label(),
+                (table.delegate().mode, table.delegate().descending),
+            )
+        };
         let owner = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = owner.update(cx, |this, cx| {
-                this.table.update(cx, |table, cx| {
-                    SessionTable::update_rows(
-                        table,
-                        |data| {
-                            data.sort_column = column;
-                            data.descending = descending;
-                            data.sort();
-                        },
-                        cx,
-                    )
-                });
-            });
-        });
+        Button::new("date-sort-mode")
+            .ghost()
+            .xsmall()
+            .label(label)
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu
+                    .item(PopupMenuItem::label("Sort by"))
+                    .item(PopupMenuItem::separator());
+                for (mode, descending, option) in [
+                    (TimeMode::Latest, true, "Last modified time ↓"),
+                    (TimeMode::Latest, false, "Last modified time ↑"),
+                    (TimeMode::FirstAssistant, true, "Created time ↓"),
+                    (TimeMode::FirstAssistant, false, "Created time ↑"),
+                ] {
+                    let owner = owner.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(option)
+                            .checked(selected == (mode, descending))
+                            .on_click(move |_, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.set_time_sort(mode, descending, cx)
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
     }
 
     fn pick_source(&mut self, kind: SourceKind, cx: &mut Context<Self>) {
@@ -2597,10 +2620,31 @@ impl Render for Workbench {
                         ),
                 )
                 .child(
-                    DataTable::new(&self.table)
-                        .bordered(false)
-                        .stripe(false)
-                        .accessibility_label("Agent sessions"),
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            DataTable::new(&self.table)
+                                .bordered(false)
+                                .stripe(false)
+                                .header_row_height(px(32.))
+                                .accessibility_label("Agent sessions"),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .h(px(32.))
+                                .w(px(SORT_SELECTOR_HEADER_WIDTH))
+                                .pl_1()
+                                .pr_1()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .child(self.render_time_sort_selector(cx)),
+                        ),
                 )
                 .into_any_element()
         };
@@ -2853,20 +2897,6 @@ impl Render for Workbench {
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(cx.theme().muted_foreground)
                                                         .child("SESSIONS"),
-                                                )
-                                                .child(
-                                                    Button::new("time-mode")
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .label(match self.settings.mode {
-                                                            TimeMode::Latest => "Latest message ↓",
-                                                            TimeMode::FirstAssistant => {
-                                                                "First assistant ↓"
-                                                            }
-                                                        })
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.change_mode(cx)
-                                                        })),
                                                 ),
                                         )
                                         .child(div().flex_1().min_h_0().child(sidebar)),

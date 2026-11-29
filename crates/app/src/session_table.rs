@@ -10,12 +10,19 @@ use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 pub const AGENT_COLUMN: usize = 0;
 pub const DATE_COLUMN: usize = 1;
 const WORKSPACE_COLUMN: usize = 2;
-const DEFAULT_WIDTHS: [f32; 4] = [36., 78., 124., 240.];
+const DEFAULT_WIDTHS: [f32; 4] = [36., 100., 124., 240.];
+pub const SORT_SELECTOR_HEADER_WIDTH: f32 =
+    DEFAULT_WIDTHS[AGENT_COLUMN] + DEFAULT_WIDTHS[DATE_COLUMN];
 
 pub fn migrate_widths(widths: &[f32]) -> Vec<f32> {
     match widths {
         [_, workspace, name] => vec![DEFAULT_WIDTHS[0], DEFAULT_WIDTHS[1], *workspace, *name],
-        [_, date, workspace, name] => vec![DEFAULT_WIDTHS[0], *date, *workspace, *name],
+        [_, _, workspace, name] => vec![
+            DEFAULT_WIDTHS[0],
+            DEFAULT_WIDTHS[DATE_COLUMN],
+            *workspace,
+            *name,
+        ],
         _ => DEFAULT_WIDTHS.to_vec(),
     }
 }
@@ -35,6 +42,15 @@ pub struct SessionTable {
 }
 
 impl SessionTable {
+    pub(crate) fn sort_label(&self) -> &'static str {
+        match (self.mode, self.descending) {
+            (TimeMode::Latest, true) => "Last modified time ↓",
+            (TimeMode::Latest, false) => "Last modified time ↑",
+            (TimeMode::FirstAssistant, true) => "Created time ↓",
+            (TimeMode::FirstAssistant, false) => "Created time ↑",
+        }
+    }
+
     pub fn update_rows(
         table: &mut TableState<Self>,
         update: impl FnOnce(&mut Self),
@@ -252,38 +268,42 @@ impl TableDelegate for SessionTable {
         }
         Column {
             key: ["agent", "date", "workspace", "name"][index].into(),
-            name: ["", "Date", "Workspace", "Session name"][index].into(),
-            width: px(self
-                .widths
-                .get(index)
-                .copied()
-                .unwrap_or(DEFAULT_WIDTHS[index])),
-            min_width: px(if index == DATE_COLUMN { 64. } else { 70. }),
-            sort: Some(if index == self.sort_column {
-                if self.descending {
-                    ColumnSort::Descending
-                } else {
-                    ColumnSort::Ascending
-                }
+            name: if index == DATE_COLUMN {
+                self.sort_label().into()
             } else {
-                ColumnSort::Default
+                ["", "Date", "Workspace", "Session name"][index].into()
+            },
+            width: px(if index == DATE_COLUMN {
+                DEFAULT_WIDTHS[DATE_COLUMN]
+            } else {
+                self.widths
+                    .get(index)
+                    .copied()
+                    .unwrap_or(DEFAULT_WIDTHS[index])
             }),
+            min_width: px(if index == DATE_COLUMN {
+                DEFAULT_WIDTHS[DATE_COLUMN]
+            } else {
+                70.
+            }),
+            sort: None,
+            resizable: index != DATE_COLUMN,
             movable: false,
             ..Default::default()
         }
     }
 
-    fn perform_sort(
+    fn render_th(
         &mut self,
-        index: usize,
-        sort: ColumnSort,
+        col_ix: usize,
         _: &mut Window,
-        cx: &mut Context<TableState<Self>>,
-    ) {
-        let owner = self.owner.clone();
-        let _ = owner.update(cx, |this, cx| {
-            this.sort_table(index, sort == ColumnSort::Descending, cx)
-        });
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        div().w_full().child(if col_ix == DATE_COLUMN {
+            ""
+        } else {
+            ["", "", "Workspace", "Session name"][col_ix]
+        })
     }
 
     fn render_tr(
