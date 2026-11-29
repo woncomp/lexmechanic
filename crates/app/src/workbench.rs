@@ -151,12 +151,6 @@ impl Render for DraggedTab {
     }
 }
 
-struct RawView {
-    parts: Vec<SharedString>,
-    states: HashMap<usize, Entity<TextViewState>>,
-    list: ListState,
-}
-
 pub struct Workbench {
     runtime: Runtime,
     pub table: Entity<TableState<SessionTable>>,
@@ -169,7 +163,6 @@ pub struct Workbench {
     search_input: Entity<InputState>,
     filter_input: Entity<InputState>,
     find_input: Entity<InputState>,
-    jump_input: Entity<InputState>,
     focus: FocusHandle,
     doc_focus: FocusHandle,
     rail_focus: FocusHandle,
@@ -214,7 +207,6 @@ pub struct Workbench {
     restore_pending: Option<String>,
     jump_pending: Option<(i64, usize, usize)>,
     settings_path: PathBuf,
-    raw_view: Option<RawView>,
     role_filter: Option<Role>,
     workspace_scope: bool,
     date_filter: Option<i64>,
@@ -232,7 +224,6 @@ impl Workbench {
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Find in conversation  ·  Enter / F3")
         });
-        let jump_input = cx.new(|cx| InputState::new(window, cx).placeholder("Message #"));
         let rail_focus = cx.focus_handle().tab_stop(true);
         let owner = cx.weak_entity();
         let table = cx.new(|cx| {
@@ -330,25 +321,6 @@ impl Workbench {
             ),
         );
         subscriptions.push(
-            cx.subscribe_in(&jump_input, window, |this, _, event, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    let value = this.jump_input.read(cx).value();
-                    if let Ok(number) = value.trim().parse::<usize>() {
-                        if let Some(document) = &mut this.document {
-                            if number > 0 && number <= document.messages.len() {
-                                document.jump(number - 1);
-                            } else {
-                                this.status = "Message number is outside this conversation".into();
-                            }
-                        }
-                    } else {
-                        this.status = "Enter a valid message number".into();
-                    }
-                    cx.notify();
-                }
-            }),
-        );
-        subscriptions.push(
             cx.subscribe_in(&filter_input, window, |this, _, event, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     let value = this.filter_input.read(cx).value().to_string();
@@ -432,7 +404,6 @@ impl Workbench {
             search_input,
             filter_input,
             find_input,
-            jump_input,
             focus,
             doc_focus: cx.focus_handle(),
             rail_focus,
@@ -475,7 +446,6 @@ impl Workbench {
             restore_pending: None,
             jump_pending: None,
             settings_path,
-            raw_view: None,
             role_filter: None,
             workspace_scope: false,
             date_filter: None,
@@ -502,7 +472,6 @@ impl Workbench {
     fn open_logs(&mut self, cx: &mut Context<Self>) {
         self.save_position();
         self.tabs.open(LOGS_TAB.to_owned(), "Logs".to_owned(), true);
-        self.raw_view = None;
         self.save_due = Some(Instant::now() + Duration::from_secs(1));
         cx.notify();
     }
@@ -598,7 +567,6 @@ impl Workbench {
                         self.doc_cancel.cancel();
                         self.generation += 1;
                         self.document = None;
-                        self.raw_view = None;
                         self.restore_pending = Some(new.clone());
                     }
                     self.tabs.replace_key(&old, &new);
@@ -844,14 +812,6 @@ impl Workbench {
                         document.evict();
                     }
                 }
-                Event::Raw { generation, parts } if generation == self.generation => {
-                    let count = parts.len();
-                    self.raw_view = Some(RawView {
-                        parts: parts.into_iter().map(SharedString::from).collect(),
-                        states: HashMap::new(),
-                        list: ListState::new(count, ListAlignment::Top, px(300.)),
-                    });
-                }
                 Event::Hits {
                     generation,
                     hits,
@@ -896,7 +856,6 @@ impl Workbench {
             if key == SETTINGS_TAB || key == LOGS_TAB {
                 self.restore_pending = None;
                 self.tabs.activate(&key);
-                self.raw_view = None;
             } else if let Some(session) = self.sessions.get(&key).cloned() {
                 self.restore_pending = None;
                 let permanent = self
@@ -995,7 +954,6 @@ impl Workbench {
         self.save_position();
         self.jump_pending = None;
         self.bookmark_jump_pending = None;
-        self.raw_view = None;
         self.doc_cancel.cancel();
         self.doc_cancel = Cancellation::default();
         self.generation += 1;
@@ -1024,7 +982,6 @@ impl Workbench {
         self.doc_cancel = Cancellation::default();
         self.generation += 1;
         self.document = Some(Document::new(session.candidate.key.storage_key()));
-        self.raw_view = None;
         self.report(self.runtime.reload(
             self.generation,
             (*session).clone(),
@@ -1037,7 +994,6 @@ impl Workbench {
         if key == SETTINGS_TAB || key == LOGS_TAB {
             self.save_position();
             self.tabs.activate(key);
-            self.raw_view = None;
             self.doc_focus.focus(window, cx);
             self.save_due = Some(Instant::now() + Duration::from_secs(1));
             cx.notify();
@@ -1075,7 +1031,6 @@ impl Workbench {
         self.generation += 1;
         self.query_generation += 1;
         self.document = None;
-        self.raw_view = None;
         self.sessions.clear();
         self.progress.clear();
         self.finished.clear();
@@ -1186,12 +1141,7 @@ impl Workbench {
     }
 
     fn input_focused(&self, window: &Window, cx: &App) -> bool {
-        [
-            &self.search_input,
-            &self.filter_input,
-            &self.find_input,
-            &self.jump_input,
-        ]
+        [&self.search_input, &self.filter_input, &self.find_input]
         .into_iter()
         .any(|input| Focusable::focus_handle(input.read(cx), cx).contains_focused(window, cx))
     }
@@ -1693,33 +1643,6 @@ impl Workbench {
                                     })),
                             )
                             .child(
-                                Button::new(("fold", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(if collapsed { "Expand" } else { "Fold" })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(document) = &mut this.document {
-                                            if !document.collapsed.remove(&native_id) {
-                                                document.collapsed.insert(native_id.clone());
-                                            }
-                                            document.rebuild();
-                                            document.jump(row.message);
-                                        }
-                                        this.save_due =
-                                            Some(Instant::now() + Duration::from_secs(1));
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new(("raw-message", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .label("Raw")
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.report(this.runtime.raw(this.generation, rowid));
-                                    })),
-                            )
-                            .child(
                                 Button::new(("copy-message", index))
                                     .ghost()
                                     .xsmall()
@@ -1765,74 +1688,6 @@ impl Workbench {
         }
         if self.tabs.active.as_deref() == Some(LOGS_TAB) {
             return self.render_logs(cx);
-        }
-        if let Some(raw) = &self.raw_view {
-            let list_state = raw.list.clone();
-            let owner = cx.entity();
-            return v_flex()
-                .size_full()
-                .min_h_0()
-                .child(
-                    h_flex()
-                        .p_3()
-                        .gap_3()
-                        .child(div().flex_1().child("Original message text · read-only"))
-                        .child(
-                            Button::new("close-raw")
-                                .ghost()
-                                .small()
-                                .label("Back to conversation")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.raw_view = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    list(list_state, move |index, _, cx| {
-                        owner.update(cx, |this, cx| {
-                            let Some(raw) = &mut this.raw_view else {
-                                return div().into_any_element();
-                            };
-                            let Some(text) = raw.parts.get(index).cloned() else {
-                                return div().into_any_element();
-                            };
-                            if raw.states.len() >= 128
-                                && !raw.states.contains_key(&index)
-                                && let Some(farthest) = raw
-                                    .states
-                                    .keys()
-                                    .copied()
-                                    .max_by_key(|key| key.abs_diff(index))
-                            {
-                                raw.states.remove(&farthest);
-                            }
-                            let state = raw.states.entry(index).or_insert_with(|| {
-                                let fence = "`".repeat(
-                                    text.split(|ch| ch != '`')
-                                        .map(str::len)
-                                        .max()
-                                        .unwrap_or(0)
-                                        .max(3)
-                                        + 1,
-                                );
-                                cx.new(|cx| {
-                                    TextViewState::markdown(
-                                        &format!("{fence}text\n{text}\n{fence}"),
-                                        cx,
-                                    )
-                                })
-                            });
-                            div()
-                                .p_4()
-                                .w_full()
-                                .child(TextView::new(state).selectable(true).scrollable(false))
-                                .into_any_element()
-                        })
-                    })
-                    .size_full(),
-                )
-                .into_any_element();
         }
         if let Some(document) = &mut self.document {
             document.sync_current_from_scroll();
@@ -1896,7 +1751,6 @@ impl Workbench {
         }
         let list_state = document.list.clone();
         let message_count = document.messages.len();
-        let current = document.current;
         let owner = cx.entity();
         let body = list(list_state, move |index, window, cx| {
             owner.update(cx, |this, cx| this.render_message(index, window, cx))
@@ -2041,52 +1895,6 @@ impl Workbench {
                     .min_h_0()
                     .child(div().flex_1().min_w_0().h_full().child(body))
                     .children(nav),
-            )
-            .child(
-                h_flex()
-                    .px_4()
-                    .py_2()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .child(format!(
-                        "Main conversation · {} / {message_count}",
-                        if message_count == 0 { 0 } else { current + 1 }
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("reload-document")
-                            .ghost()
-                            .small()
-                            .label("Reload")
-                            .on_click(cx.listener(|this, _, _, cx| this.reload_document(cx))),
-                    )
-                    .child(div().w(px(100.)).child(Input::new(&self.jump_input)))
-                    .child(
-                        Button::new("top")
-                            .ghost()
-                            .small()
-                            .label("Top")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(document) = &mut this.document {
-                                    document.jump(0);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("latest")
-                            .ghost()
-                            .small()
-                            .label("Latest")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(document) = &mut this.document {
-                                    document.jump(document.messages.len().saturating_sub(1));
-                                }
-                                cx.notify();
-                            })),
-                    ),
             )
             .into_any_element()
     }
@@ -2954,8 +2762,6 @@ impl Render for Workbench {
                 {
                     cx.notify();
                     return;
-                } else if this.raw_view.is_some() {
-                    this.raw_view = None;
                 } else if this.find_visible {
                     this.close_find();
                 } else if matches!(
@@ -3032,7 +2838,6 @@ impl Render for Workbench {
                                                                 Instant::now()
                                                                     + Duration::from_secs(1),
                                                             );
-                                                            this.raw_view = None;
                                                             cx.notify();
                                                         })),
                                                 )

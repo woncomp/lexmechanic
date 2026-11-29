@@ -86,10 +86,6 @@ pub enum Event {
         part: usize,
         text: String,
     },
-    Raw {
-        generation: u64,
-        parts: Vec<String>,
-    },
     Hits {
         generation: u64,
         hits: Vec<SearchHit>,
@@ -120,10 +116,6 @@ enum ReadCommand {
         range: Range<usize>,
     },
     Copy(i64),
-    Raw {
-        generation: u64,
-        rowid: i64,
-    },
     Export {
         key: String,
         path: PathBuf,
@@ -496,11 +488,6 @@ impl Runtime {
     pub fn copy(&self, rowid: i64) -> Result<()> {
         self.reader
             .try_send(ReadCommand::Copy(rowid))
-            .context("Document queue is busy")
-    }
-    pub fn raw(&self, generation: u64, rowid: i64) -> Result<()> {
-        self.reader
-            .try_send(ReadCommand::Raw { generation, rowid })
             .context("Document queue is busy")
     }
     pub fn export(&self, key: String, path: PathBuf) -> Result<()> {
@@ -1071,24 +1058,6 @@ fn spawn_reader(
                             .and_then(|message| {
                                 emit(&sender, Event::Copied(message.content), &stop)
                             }),
-                        ReadCommand::Raw { generation, rowid } => {
-                            if active
-                                .as_ref()
-                                .is_none_or(|(current, _)| *current != generation)
-                            {
-                                continue;
-                            }
-                            current
-                                .context("Document is not open")
-                                .and_then(|document| document.store.original_message(rowid))
-                                .and_then(|text| {
-                                    let parts = chunk_ranges(&text)
-                                        .into_iter()
-                                        .map(|range| text[range].to_owned())
-                                        .collect();
-                                    emit(&sender, Event::Raw { generation, parts }, &stop)
-                                })
-                        }
                         ReadCommand::Export { key, path } => documents
                             .get(&key)
                             .context("Document is not open")
