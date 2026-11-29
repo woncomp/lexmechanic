@@ -7,6 +7,7 @@ use crate::{
     tabs::Tabs,
 };
 use gpui_kit::{
+    assets::IconName as AssetIconName,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
@@ -1471,6 +1472,11 @@ impl Workbench {
             });
         let bookmark_native_id = native_id.clone();
         let bookmark_preview = message.info.preview.clone();
+        let bookmark_label = if bookmarked {
+            "Remove bookmark"
+        } else {
+            "Bookmark message"
+        };
         let collapsed = document.collapsed.contains(&native_id);
         let role = message.info.role;
         let label = format!(
@@ -1621,13 +1627,13 @@ impl Workbench {
                                 Button::new(("bookmark-message", index))
                                     .ghost()
                                     .xsmall()
-                                    .label(if bookmarked {
-                                        "Bookmarked"
-                                    } else {
-                                        "Bookmark"
-                                    })
+                                    .icon(AssetIconName::Bookmark)
+                                    .tooltip(bookmark_label)
+                                    .accessibility_label(bookmark_label)
                                     .when(bookmarked, |button| {
-                                        button.text_color(cx.theme().warning)
+                                        button
+                                            .icon(Icon::default().path("app/bookmark-filled.svg"))
+                                            .text_color(cx.theme().warning)
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.toggle_bookmark(
@@ -1646,7 +1652,9 @@ impl Workbench {
                                 Button::new(("copy-message", index))
                                     .ghost()
                                     .xsmall()
-                                    .label("Copy")
+                                    .icon(AssetIconName::Copy)
+                                    .tooltip("Copy message")
+                                    .accessibility_label("Copy message")
                                     .on_click(cx.listener(move |this, _, _, _| {
                                         this.report(this.runtime.copy(rowid));
                                     })),

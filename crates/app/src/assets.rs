@@ -68,6 +68,9 @@ pub fn agent_icon(agent: &str, dark: bool) -> Option<&'static str> {
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let bytes: Option<&'static [u8]> = match path {
+            "app/bookmark-filled.svg" => {
+                Some(include_bytes!("../../../assets/app/bookmark-filled.svg"))
+            }
             "agents/copilot-cli-light.svg" => Some(include_bytes!(
                 "../../../assets/agents/copilot-cli-light.svg"
             )),
@@ -103,14 +106,15 @@ impl AssetSource for Assets {
         };
         match bytes {
             Some(bytes) => Ok(Some(Cow::Borrowed(bytes))),
-            None => gpui_kit::assets::Assets.load(path),
+            None => gpui_kit::assets::AllAssets.load(path),
         }
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        let mut paths = gpui_kit::assets::AllAssets.list(path)?;
         paths.extend(
             [
+                "app/bookmark-filled.svg",
                 "agents/copilot-cli-light.svg",
                 "agents/copilot-cli-dark.svg",
                 "agents/copilot-app.png",
@@ -185,6 +189,17 @@ mod tests {
         ] {
             assert_ne!(agent_icon(agent, false), agent_icon(agent, true));
         }
-        assert!(Assets.load("icons/check.svg").unwrap().is_some());
+        for icon in ["icons/check.svg", "icons/bookmark.svg", "icons/copy.svg"] {
+            assert!(
+                Assets.load(icon).unwrap().is_some(),
+                "Missing bundled icon {icon}"
+            );
+        }
+        let filled = Assets.load("app/bookmark-filled.svg").unwrap().unwrap();
+        assert!(
+            std::str::from_utf8(&filled)
+                .unwrap()
+                .contains("fill=\"currentColor\"")
+        );
     }
 }
