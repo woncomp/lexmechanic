@@ -32,6 +32,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+const SETTINGS_TAB: &str = "__settings__";
+const LOGS_TAB: &str = "__logs__";
+
 #[path = "index_status.rs"]
 pub(crate) mod index_status;
 #[path = "message_rail.rs"]
@@ -141,8 +144,6 @@ pub struct Workbench {
     collapsed_groups: HashSet<String>,
     search_mode: bool,
     find_visible: bool,
-    show_settings: bool,
-    show_diagnostics: bool,
     diagnostics: Vec<String>,
     status: String,
     progress: HashMap<String, ScanProgress>,
@@ -396,8 +397,6 @@ impl Workbench {
             collapsed_groups: HashSet::new(),
             search_mode: false,
             find_visible: false,
-            show_settings: false,
-            show_diagnostics: false,
             diagnostics: Vec::new(),
             status:
                 "Discovering Copilot CLI, Copilot App, Codex, VS Code and VS Code Agents sessions…"
@@ -435,6 +434,15 @@ impl Workbench {
         if self.diagnostics.len() > 200 {
             self.diagnostics.remove(0);
         }
+    }
+
+    fn open_logs(&mut self, cx: &mut Context<Self>) {
+        self.save_position();
+        self.tabs
+            .open(LOGS_TAB.to_owned(), "Logs".to_owned(), true);
+        self.raw_view = None;
+        self.save_due = Some(Instant::now() + Duration::from_secs(1));
+        cx.notify();
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) {
@@ -580,7 +588,7 @@ impl Workbench {
                             .into()
                     } else {
                         format!(
-                            "Scan finished with {} notices · open details",
+                            "Scan finished with {} log entries",
                             self.diagnostics.len()
                         )
                     };
@@ -805,17 +813,21 @@ impl Workbench {
                 SessionTable::update_rows(table, |data| data.apply(changed), cx);
             });
         }
-        if let Some(key) = self.restore_pending.clone()
-            && let Some(session) = self.sessions.get(&key).cloned()
-        {
-            self.restore_pending = None;
-            let permanent = self
-                .tabs
-                .items
-                .iter()
-                .find(|tab| tab.key == key)
-                .is_none_or(|tab| tab.permanent);
-            self.start_open(session, permanent, cx);
+        if let Some(key) = self.restore_pending.clone() {
+            if key == SETTINGS_TAB || key == LOGS_TAB {
+                self.restore_pending = None;
+                self.tabs.activate(&key);
+                self.raw_view = None;
+            } else if let Some(session) = self.sessions.get(&key).cloned() {
+                self.restore_pending = None;
+                let permanent = self
+                    .tabs
+                    .items
+                    .iter()
+                    .find(|tab| tab.key == key)
+                    .is_none_or(|tab| tab.permanent);
+                self.start_open(session, permanent, cx);
+            }
         }
         if self.query_due.is_some_and(|due| Instant::now() >= due) {
             self.query_due = None;
@@ -879,7 +891,14 @@ impl Workbench {
         self.tabs.open(key.clone(), session.name.clone(), permanent);
         self.report(
             self.runtime
-                .retain_documents(self.tabs.items.iter().map(|tab| tab.key.clone()).collect()),
+                .retain_documents(
+                    self.tabs
+                        .items
+                        .iter()
+                        .filter(|tab| tab.key != SETTINGS_TAB && tab.key != LOGS_TAB)
+                        .map(|tab| tab.key.clone())
+                        .collect(),
+                ),
         );
         self.save_due = Some(Instant::now() + Duration::from_secs(1));
         self.load_document(session, cx);
@@ -936,7 +955,14 @@ impl Workbench {
     }
 
     fn activate(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(session) = self.sessions.get(key).cloned() {
+        if key == SETTINGS_TAB || key == LOGS_TAB {
+            self.save_position();
+            self.tabs.activate(key);
+            self.raw_view = None;
+            self.doc_focus.focus(window, cx);
+            self.save_due = Some(Instant::now() + Duration::from_secs(1));
+            cx.notify();
+        } else if let Some(session) = self.sessions.get(key).cloned() {
             let permanent = self
                 .tabs
                 .items
@@ -1221,7 +1247,14 @@ impl Workbench {
         self.tabs.close(key);
         self.report(
             self.runtime
-                .retain_documents(self.tabs.items.iter().map(|tab| tab.key.clone()).collect()),
+                .retain_documents(
+                    self.tabs
+                        .items
+                        .iter()
+                        .filter(|tab| tab.key != SETTINGS_TAB && tab.key != LOGS_TAB)
+                        .map(|tab| tab.key.clone())
+                        .collect(),
+                ),
         );
         if let Some(key) = self.tabs.active.clone() {
             self.activate(&key, window, cx);
@@ -1575,6 +1608,12 @@ impl Workbench {
     }
 
     fn render_document(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.tabs.active.as_deref() == Some(SETTINGS_TAB) {
+            return self.render_settings(cx);
+        }
+        if self.tabs.active.as_deref() == Some(LOGS_TAB) {
+            return self.render_logs(cx);
+        }
         if let Some(raw) = &self.raw_view {
             let list_state = raw.list.clone();
             let owner = cx.entity();
@@ -1767,10 +1806,11 @@ impl Workbench {
                                         session.candidate.key.native,
                                         session.candidate.events_path.display()
                                     );
-                                    this.show_diagnostics = true;
                                     this.diagnostics.push(this.status.clone());
+                                    this.open_logs(cx);
+                                } else {
+                                    cx.notify();
                                 }
-                                cx.notify();
                             })),
                     )
                     .when(
@@ -1999,10 +2039,12 @@ impl Workbench {
 
     fn render_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
+            .id("settings")
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
             .p_4()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .gap_4()
             .child(
                 h_flex()
                     .gap_2()
@@ -2160,6 +2202,29 @@ impl Workbench {
             .child(div().text_xs().child(
                 "Read-only sources · Remote images blocked · Full history · Index stored locally",
             ))
+            .into_any_element()
+    }
+
+    fn render_logs(&self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .id("logs")
+            .size_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_2()
+            .children(if self.diagnostics.is_empty() {
+                vec![div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No log entries yet.")]
+            } else {
+                self.diagnostics
+                    .iter()
+                    .rev()
+                    .map(|message| div().text_sm().child(message.clone()))
+                    .collect()
+            })
             .into_any_element()
     }
 }
@@ -2600,6 +2665,7 @@ impl Render for Workbench {
                 }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.save_position();
                 this.tabs.cycle(false);
                 if let Some(session) = this
                     .tabs
@@ -2611,8 +2677,10 @@ impl Render for Workbench {
                     this.load_document(session, cx);
                     this.doc_focus.focus(window, cx);
                 }
+                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.save_position();
                 this.tabs.cycle(true);
                 if let Some(session) = this
                     .tabs
@@ -2624,6 +2692,7 @@ impl Render for Workbench {
                     this.load_document(session, cx);
                     this.doc_focus.focus(window, cx);
                 }
+                cx.notify();
             }))
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
                 if !event.keystroke.modifiers.control && this.tabs.finish_cycle() {
@@ -2692,9 +2761,6 @@ impl Render for Workbench {
                 } else if this.search_mode {
                     this.search_mode = false;
                     this.query_cancel.cancel();
-                } else {
-                    this.show_settings = false;
-                    this.show_diagnostics = false;
                 }
                 this.doc_focus.focus(window, cx);
                 cx.notify();
@@ -2740,14 +2806,18 @@ impl Render for Workbench {
                             .small()
                             .tooltip("Settings")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_settings = !this.show_settings;
+                                this.save_position();
+                                this.tabs.open(
+                                    SETTINGS_TAB.to_owned(),
+                                    "Settings".to_owned(),
+                                    true,
+                                );
+                                this.save_due = Some(Instant::now() + Duration::from_secs(1));
+                                this.raw_view = None;
                                 cx.notify();
                             })),
                     ),
             )
-            .when(self.show_settings, |view| {
-                view.child(self.render_settings(cx))
-            })
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workbench-panels")
@@ -2815,24 +2885,6 @@ impl Render for Workbench {
                         ),
                 ),
             )
-            .when(self.show_diagnostics, |view| {
-                view.child(
-                    v_flex()
-                        .id("diagnostics")
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .p_3()
-                        .gap_1()
-                        .bg(cx.theme().muted)
-                        .children(
-                            self.diagnostics
-                                .iter()
-                                .rev()
-                                .take(30)
-                                .map(|message| div().text_xs().child(message.clone())),
-                        ),
-                )
-            })
             .child(
                 h_flex()
                     .h(px(28.))
@@ -2867,8 +2919,7 @@ impl Render for Workbench {
                             .xsmall()
                             .label(format!("{} notices", self.diagnostics.len()))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_diagnostics = !this.show_diagnostics;
-                                cx.notify();
+                                this.open_logs(cx);
                             })),
                     )
                     .child(index_button),
