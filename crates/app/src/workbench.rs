@@ -187,7 +187,7 @@ impl Workbench {
                     mode: TimeMode::Latest,
                     filter: String::new(),
                     agent_filter: None,
-                    days: None,
+                    days: Some(30),
                     selected: None,
                     widths: Vec::new(),
                     sort_column: DATE_COLUMN,
@@ -2525,7 +2525,6 @@ impl Render for Workbench {
                                 .small()
                                 .label(match self.table.read(cx).delegate().days {
                                     None => "All dates",
-                                    Some(7) => "7 days",
                                     _ => "30 days",
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2533,10 +2532,10 @@ impl Render for Workbench {
                                         SessionTable::update_rows(
                                             table,
                                             |data| {
-                                                data.days = match data.days {
-                                                    None => Some(7),
-                                                    Some(7) => Some(30),
-                                                    _ => None,
+                                                data.days = if data.days == Some(30) {
+                                                    None
+                                                } else {
+                                                    Some(30)
                                                 };
                                                 data.refilter();
                                             },
