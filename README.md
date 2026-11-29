@@ -76,7 +76,7 @@ Exports include the complete top-level conversation, not just current search mat
 Requires Windows x64, Visual Studio C++ Build Tools / MSVC, and the Windows SDK. The repository's `rust-toolchain.toml` pins the verified Rust toolchain; there is no need to change the global default toolchain.
 
 ```powershell
-cargo run -p agent-chat-reader
+cargo run -p lexmechanic
 cargo test --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -105,8 +105,8 @@ GPUI Kit and its matching GPUI snapshot are pinned by version and `Cargo.lock`; 
 Do not add real private sessions to test fixtures. The commands below require a new output directory that does not already exist; the generator will not overwrite existing sources:
 
 ```powershell
-cargo run -p agent-chat-reader-core --release --example fixtures -- generate target\synthetic 1000 100 4096
-cargo run -p agent-chat-reader-core --release --example fixtures -- scan target\synthetic target\synthetic.sqlite
+cargo run -p lexmechanic-core --release --example fixtures -- generate target\synthetic 1000 100 4096
+cargo run -p lexmechanic-core --release --example fixtures -- scan target\synthetic target\synthetic.sqlite
 .\scripts\smoke-windows.ps1 `
     -Executable target\debug\Lexmechanic.exe `
     -CopilotHome target\synthetic `

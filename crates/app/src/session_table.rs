@@ -1,5 +1,5 @@
 use crate::workbench::Workbench;
-use agent_chat_reader_core::model::{Session, TimeMode};
+use lexmechanic_core::model::{Session, TimeMode};
 use chrono::Local;
 use gpui_kit::{
     component::{ActiveTheme, table::*, tooltip::Tooltip},
@@ -185,7 +185,7 @@ impl SessionTable {
                     TimeMode::Latest => &session.latest,
                     TimeMode::FirstAssistant => &session.first_assistant,
                 };
-                if matches!(time, agent_chat_reader_core::model::MessageTime::Pending) {
+                if matches!(time, lexmechanic_core::model::MessageTime::Pending) {
                     "Extracting…".into()
                 } else {
                     "No timestamp".into()
@@ -338,7 +338,7 @@ impl TableDelegate for SessionTable {
                 .at(row)
                 .map(|session| session.candidate.key.agent.clone())
                 .unwrap_or_default();
-            let name = agent_chat_reader_core::agents::agent_name(&agent).to_owned();
+            let name = lexmechanic_core::agents::agent_name(&agent).to_owned();
             let icon = crate::assets::agent_icon(&agent, cx.theme().is_dark());
             let cell = div()
                 .id(("session-agent", row))
@@ -396,7 +396,7 @@ impl TableDelegate for SessionTable {
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
         self.at(row).map(|session| match column {
             AGENT_COLUMN => {
-                agent_chat_reader_core::agents::agent_name(&session.candidate.key.agent)
+                lexmechanic_core::agents::agent_name(&session.candidate.key.agent)
                     .to_owned()
                     .into()
             }
@@ -415,7 +415,7 @@ impl TableDelegate for SessionTable {
 mod tests {
     use super::*;
     use ::core::prelude::v1::test;
-    use agent_chat_reader_core::model::*;
+    use lexmechanic_core::model::*;
 
     fn session(latest: &str, first: &str) -> Session {
         Session {

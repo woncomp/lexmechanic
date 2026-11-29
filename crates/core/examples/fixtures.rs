@@ -1,4 +1,4 @@
-use agent_chat_reader_core::{
+use lexmechanic_core::{
     agents::{AgentAdapter, copilot_cli::CopilotCli},
     model::{Cancellation, TimeMode},
     scan::{self, ScanEvent},

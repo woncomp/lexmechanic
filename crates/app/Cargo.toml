@@ -1,5 +1,5 @@
 [package]
-name = "agent-chat-reader"
+name = "lexmechanic"
 version.workspace = true
 edition.workspace = true
 publish = false
@@ -9,7 +9,7 @@ name = "Lexmechanic"
 path = "src/main.rs"
 
 [dependencies]
-agent-chat-reader-core = { path = "../core" }
+lexmechanic-core = { path = "../core" }
 anyhow.workspace = true
 chrono.workspace = true
 serde.workspace = true

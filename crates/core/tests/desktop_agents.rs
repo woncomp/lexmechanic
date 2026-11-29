@@ -1,4 +1,4 @@
-use agent_chat_reader_core::{
+use lexmechanic_core::{
     agents::{
         self, AgentAdapter, copilot_app::CopilotApp, copilot_cli::CopilotCli, vscode::VsCode,
     },

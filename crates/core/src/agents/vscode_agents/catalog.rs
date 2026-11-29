@@ -180,8 +180,8 @@ mod tests {
     fn file_uris_become_windows_paths() {
         if cfg!(windows) {
             assert_eq!(
-                file_uri_to_path("file:///d%3A/Workspace/agent-chat-reader"),
-                "d:\\Workspace\\agent-chat-reader"
+                file_uri_to_path("file:///d%3A/Workspace/lexmechanic"),
+                "d:\\Workspace\\lexmechanic"
             );
             assert_eq!(file_uri_to_path("file:///r%3A/a%20b"), "r:\\a b");
         }

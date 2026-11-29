@@ -1,4 +1,4 @@
-use agent_chat_reader_core::{
+use lexmechanic_core::{
     agents::{self, AgentAdapter, codex::Codex},
     model::*,
     scan::{self, ScanEvent},

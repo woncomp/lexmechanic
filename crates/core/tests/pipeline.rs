@@ -1,4 +1,4 @@
-use agent_chat_reader_core::{
+use lexmechanic_core::{
     agents::{AgentAdapter, copilot_cli::CopilotCli},
     model::*,
     search::{HitKind, SearchCursor, SearchHit, SearchQuery, find_ranges},
@@ -492,7 +492,7 @@ fn agents_scan_on_independent_threads_and_results_share_one_time_order() {
         ],
     );
     let gate = Arc::new(AtomicBool::new(false));
-    let scan = agent_chat_reader_core::scan::start(
+    let scan = lexmechanic_core::scan::start(
         vec![
             Arc::new(Gated {
                 adapter: slow.adapter.clone(),
@@ -507,12 +507,12 @@ fn agents_scan_on_independent_threads_and_results_share_one_time_order() {
     let mut finished = 0;
     while finished < 2 {
         match scan.events.recv_timeout(Duration::from_secs(5)).unwrap() {
-            agent_chat_reader_core::scan::ScanEvent::Session(session) => {
+            lexmechanic_core::scan::ScanEvent::Session(session) => {
                 first.get_or_insert(session.candidate.key.native.clone());
                 gate.store(true, Ordering::Relaxed);
             }
-            agent_chat_reader_core::scan::ScanEvent::Finished { .. } => finished += 1,
-            agent_chat_reader_core::scan::ScanEvent::Diagnostic(error) => {
+            lexmechanic_core::scan::ScanEvent::Finished { .. } => finished += 1,
+            lexmechanic_core::scan::ScanEvent::Diagnostic(error) => {
                 panic!("{}", error.description)
             }
             _ => {}

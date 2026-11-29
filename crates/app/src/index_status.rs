@@ -1,5 +1,5 @@
 use super::Workbench;
-use agent_chat_reader_core::{
+use lexmechanic_core::{
     agents::{agent_name, source_agent},
     scan::ScanProgress,
 };

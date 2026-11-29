@@ -1,6 +1,6 @@
 use super::{Workbench, message_rail::role_accent};
 use crate::{runtime::SEARCH_HIT_LIMIT, session_table::SessionTable};
-use agent_chat_reader_core::search::{HitKind, SearchHit, find_ranges};
+use lexmechanic_core::search::{HitKind, SearchHit, find_ranges};
 use chrono::{DateTime, Utc};
 use gpui_kit::{
     component::{
@@ -483,7 +483,7 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::{HEADER_HEIGHT, HIT_HEIGHT, SearchResults, SearchRow, SearchScroll, row_splices};
-    use agent_chat_reader_core::{
+    use lexmechanic_core::{
         model::Role,
         search::{HitKind, SearchHit},
     };

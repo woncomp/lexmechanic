@@ -1,5 +1,5 @@
 use super::Workbench;
-use agent_chat_reader_core::model::Role;
+use lexmechanic_core::model::Role;
 use gpui_kit::{accesskit, component::ActiveTheme, prelude::FluentBuilder, *};
 use std::{collections::HashSet, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
@@ -401,7 +401,7 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::{RailState, marker_background, marker_width, preview_text};
-    use agent_chat_reader_core::model::Role;
+    use lexmechanic_core::model::Role;
     use gpui_kit::{Background, hsla, linear_color_stop, linear_gradient, rgb};
 
     #[test]

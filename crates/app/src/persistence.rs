@@ -1,5 +1,5 @@
 use crate::tabs::Tab;
-use agent_chat_reader_core::model::TimeMode;
+use lexmechanic_core::model::TimeMode;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{

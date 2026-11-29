@@ -6,7 +6,7 @@ use crate::{
     session_table::{DATE_COLUMN, SORT_SELECTOR_HEADER_WIDTH, SessionTable, migrate_widths},
     tabs::Tabs,
 };
-use agent_chat_reader_core::{
+use lexmechanic_core::{
     model::{Cancellation, Role, Session, TimeMode},
     scan::{ScanEvent, ScanProgress},
     search::{HitKind, SearchCursor, SearchHit, SearchQuery},
@@ -1455,7 +1455,7 @@ impl Workbench {
                 ""
             };
             if chunk.highlighted != query || chunk.snapshot.as_ref() != Some(&snapshot) {
-                let ranges = agent_chat_reader_core::search::find_ranges(snapshot.source(), query);
+                let ranges = lexmechanic_core::search::find_ranges(snapshot.source(), query);
                 let highlights = ranges
                     .into_iter()
                     .filter_map(|range| snapshot.range_for_source(range))
@@ -2524,13 +2524,13 @@ impl Render for Workbench {
                 )
             };
             agent_choices.sort_by(|left, right| {
-                agent_chat_reader_core::agents::agent_name(left)
-                    .cmp(agent_chat_reader_core::agents::agent_name(right))
+                lexmechanic_core::agents::agent_name(left)
+                    .cmp(lexmechanic_core::agents::agent_name(right))
                     .then_with(|| left.cmp(right))
             });
             let agent_label = agent_filter
                 .as_deref()
-                .map(agent_chat_reader_core::agents::agent_name)
+                .map(lexmechanic_core::agents::agent_name)
                 .unwrap_or("All agents")
                 .to_owned();
             let menu_owner = cx.weak_entity();
@@ -2595,7 +2595,7 @@ impl Render for Workbench {
                                         let owner = menu_owner.clone();
                                         let agent_id = agent.clone();
                                         let label =
-                                            agent_chat_reader_core::agents::agent_name(agent)
+                                            lexmechanic_core::agents::agent_name(agent)
                                                 .to_owned();
                                         menu = menu.item(PopupMenuItem::new(label).on_click(
                                             move |_, _, cx| {
@@ -2673,7 +2673,7 @@ impl Render for Workbench {
             None
         };
         v_flex()
-            .id("agent-chat-reader")
+            .id("lexmechanic")
             .key_context("Lexmechanic")
             .track_focus(&self.focus)
             .size_full()

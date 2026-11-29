@@ -1,5 +1,5 @@
 use crate::persistence::{self, Settings};
-use agent_chat_reader_core::{
+use lexmechanic_core::{
     agents::{
         AgentAdapter,
         codex::Codex,
@@ -583,7 +583,7 @@ fn begin_scan(
     stop: &Cancellation,
 ) -> Result<scan::ScanHandle> {
     let roots = if sources.is_empty() {
-        vec![agent_chat_reader_core::agents::copilot_cli::default_home()?]
+        vec![lexmechanic_core::agents::copilot_cli::default_home()?]
     } else {
         sources.to_vec()
     };
@@ -626,13 +626,13 @@ fn begin_scan(
     }
     let vscode_roots = match vscode_sources {
         Some(roots) => roots.to_vec(),
-        None => agent_chat_reader_core::agents::vscode::default_user_roots()?,
+        None => lexmechanic_core::agents::vscode::default_user_roots()?,
     };
     let mut vscode_adapters: Vec<Result<Arc<dyn AgentAdapter>>> = Vec::new();
     let mut agent_homes = None;
     for root in vscode_roots {
         if vscode_sources.is_some()
-            || agent_chat_reader_core::agents::vscode::session_store(&root).is_file()
+            || lexmechanic_core::agents::vscode::session_store(&root).is_file()
         {
             vscode_adapters
                 .push(VsCode::new(&root).map(|adapter| Arc::new(adapter) as Arc<dyn AgentAdapter>));
@@ -655,7 +655,7 @@ fn begin_scan(
     // Codex keeps its own home; without an explicit choice only an existing default is scanned.
     let codex_roots = match codex_sources {
         Some(roots) => roots.to_vec(),
-        None => vec![agent_chat_reader_core::agents::codex::default_home()?],
+        None => vec![lexmechanic_core::agents::codex::default_home()?],
     };
     for root in codex_roots {
         if codex_sources.is_some()

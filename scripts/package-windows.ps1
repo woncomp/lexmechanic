@@ -5,7 +5,7 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Push-Location $root
 $staging = $null
 try {
-    cargo build --release --locked -p agent-chat-reader
+    cargo build --release --locked -p lexmechanic
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
     $output = [IO.Path]::GetFullPath($OutputDirectory)
     [void](New-Item -ItemType Directory -Force -Path $output)
@@ -22,7 +22,7 @@ try {
     $licenses = Join-Path $bundle 'licenses'
     [void](New-Item -ItemType Directory -Force -Path $licenses)
     foreach ($package in ($metadata.packages | Sort-Object name, version)) {
-        if ($package.name -in @('agent-chat-reader', 'agent-chat-reader-core')) { continue }
+        if ($package.name -in @('lexmechanic', 'lexmechanic-core')) { continue }
         $notices.Add("$($package.name) $($package.version)`nLicense: $($package.license)`n$($package.repository)`n")
         $directory = Split-Path -Parent $package.manifest_path
         $files = @(Get-ChildItem -LiteralPath $directory -File | Where-Object {

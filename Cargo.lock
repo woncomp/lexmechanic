@@ -110,43 +110,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent-chat-reader"
-version = "0.1.0"
-dependencies = [
- "agent-chat-reader-core",
- "anyhow",
- "chrono",
- "directories",
- "gpui-kit",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "unicode-segmentation",
- "winresource",
-]
-
-[[package]]
-name = "agent-chat-reader-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "rusqlite",
- "ruzstd",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2 0.10.9",
- "tempfile",
- "unicode-normalization",
- "unicode-segmentation",
- "uuid",
-]
-
-[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3467,6 +3430,43 @@ name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
+
+[[package]]
+name = "lexmechanic"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "directories",
+ "gpui-kit",
+ "lexmechanic-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-segmentation",
+ "winresource",
+]
+
+[[package]]
+name = "lexmechanic-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "rusqlite",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.10.9",
+ "tempfile",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "uuid",
+]
 
 [[package]]
 name = "libc"
