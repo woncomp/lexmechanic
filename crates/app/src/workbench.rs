@@ -1,6 +1,6 @@
 use crate::{
     document::{CachedChunk, Document},
-    persistence::{ReadingPosition, Settings},
+    persistence::{Bookmark, ReadingPosition, Settings},
     runtime::SEARCH_HIT_LIMIT,
     runtime::{Event, Runtime},
     session_table::{DATE_COLUMN, SORT_SELECTOR_HEADER_WIDTH, SessionTable, migrate_widths},
@@ -36,6 +36,8 @@ use std::{
 const SETTINGS_TAB: &str = "__settings__";
 const LOGS_TAB: &str = "__logs__";
 
+#[path = "bookmarks.rs"]
+pub(crate) mod bookmarks;
 #[path = "index_status.rs"]
 pub(crate) mod index_status;
 #[path = "message_rail.rs"]
@@ -43,6 +45,7 @@ pub(crate) mod message_rail;
 #[path = "search_results.rs"]
 pub(crate) mod search_results;
 
+use bookmarks::BookmarkRow;
 use search_results::{SearchResults, SearchRow, SearchScroll};
 
 actions!(
@@ -50,6 +53,7 @@ actions!(
     [
         FindAll,
         ShowSessions,
+        ShowBookmarks,
         FindDocument,
         CloseTab,
         ReopenTab,
@@ -71,6 +75,7 @@ const TAB_HEIGHT: Pixels = px(32.);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SidebarRegion {
     Sessions,
+    Bookmarks,
     Search,
 }
 
@@ -78,14 +83,16 @@ impl SidebarRegion {
     const fn tab_index(self) -> usize {
         match self {
             Self::Sessions => 0,
-            Self::Search => 1,
+            Self::Bookmarks => 1,
+            Self::Search => 2,
         }
     }
 
     const fn from_tab_index(index: usize) -> Option<Self> {
         match index {
             0 => Some(Self::Sessions),
-            1 => Some(Self::Search),
+            1 => Some(Self::Bookmarks),
+            2 => Some(Self::Search),
             _ => None,
         }
     }
@@ -97,11 +104,15 @@ mod sidebar_region_tests {
 
     #[test]
     fn sidebar_region_tab_indices_round_trip() {
-        for (index, region) in [(0, SidebarRegion::Sessions), (1, SidebarRegion::Search)] {
+        for (index, region) in [
+            (0, SidebarRegion::Sessions),
+            (1, SidebarRegion::Bookmarks),
+            (2, SidebarRegion::Search),
+        ] {
             assert_eq!(region.tab_index(), index);
             assert_eq!(SidebarRegion::from_tab_index(index), Some(region));
         }
-        assert_eq!(SidebarRegion::from_tab_index(2), None);
+        assert_eq!(SidebarRegion::from_tab_index(3), None);
     }
 }
 
@@ -184,6 +195,10 @@ pub struct Workbench {
     /// Whether the current hits belong to global search rather than local document find.
     search_mode: bool,
     sidebar_region: SidebarRegion,
+    bookmark_rows: Vec<BookmarkRow>,
+    collapsed_bookmark_groups: HashSet<String>,
+    bookmark_jump_pending: Option<(String, String)>,
+    bookmark_scroll: ScrollHandle,
     find_visible: bool,
     diagnostics: Vec<String>,
     status: String,
@@ -377,6 +392,7 @@ impl Workbench {
         cx.bind_keys([
             KeyBinding::new("ctrl-shift-f", FindAll, Some("Lexmechanic")),
             KeyBinding::new("ctrl-shift-s", ShowSessions, Some("Lexmechanic")),
+            KeyBinding::new("ctrl-shift-b", ShowBookmarks, Some("Lexmechanic")),
             KeyBinding::new("ctrl-f", FindDocument, Some("Lexmechanic")),
             KeyBinding::new("ctrl-w", CloseTab, Some("Lexmechanic")),
             KeyBinding::new("ctrl-shift-t", ReopenTab, Some("Lexmechanic")),
@@ -439,6 +455,10 @@ impl Workbench {
             collapsed_groups: HashSet::new(),
             search_mode: false,
             sidebar_region: SidebarRegion::Sessions,
+            bookmark_rows: Vec::new(),
+            collapsed_bookmark_groups: HashSet::new(),
+            bookmark_jump_pending: None,
+            bookmark_scroll: ScrollHandle::new(),
             find_visible: false,
             diagnostics: Vec::new(),
             status:
@@ -533,6 +553,7 @@ impl Workbench {
                         table.refresh(cx);
                     });
                     self.settings = settings;
+                    self.rebuild_bookmark_rows();
                     changed.extend(sessions.into_iter().map(Arc::new));
                 }
                 Event::Cached(sessions) => changed.extend(sessions.into_iter().map(Arc::new)),
@@ -562,6 +583,16 @@ impl Workbench {
                             .positions
                             .entry(new.clone())
                             .or_insert(position);
+                    }
+                    let mut migrated = false;
+                    for bookmark in &mut self.settings.bookmarks {
+                        if bookmark.session == old {
+                            bookmark.session = new.clone();
+                            migrated = true;
+                        }
+                    }
+                    if migrated {
+                        self.rebuild_bookmark_rows();
                     }
                     if self.tabs.active.as_deref() == Some(&old) {
                         self.doc_cancel.cancel();
@@ -625,6 +656,8 @@ impl Workbench {
                 }
                 Event::CatalogFinished { run_id } if run_id == self.catalog_run => {
                     self.catalog_done = true;
+                    // Session times were unknown when saved bookmarks were first regrouped.
+                    self.rebuild_bookmark_rows();
                     self.status = if self.diagnostics.is_empty() {
                         "Ready · local main conversations · newest modified sessions scanned first"
                             .into()
@@ -732,6 +765,13 @@ impl Workbench {
                         && !Self::jump_to_match(&mut document, rowid, ordinal, offset)
                     {
                         self.status = "Search result changed; run the search again".into();
+                    }
+                    if let Some((pending_key, message_id)) = self.bookmark_jump_pending.clone()
+                        && pending_key == key
+                        && !document.loading
+                        && Self::jump_to_bookmark(&mut document, &message_id)
+                    {
+                        self.bookmark_jump_pending = None;
                     }
                     let owner = cx.weak_entity();
                     document.list.set_scroll_handler(move |_, _, cx| {
@@ -954,6 +994,7 @@ impl Workbench {
         }
         self.save_position();
         self.jump_pending = None;
+        self.bookmark_jump_pending = None;
         self.raw_view = None;
         self.doc_cancel.cancel();
         self.doc_cancel = Cancellation::default();
@@ -1166,6 +1207,7 @@ impl Workbench {
                 this.search_input
                     .update(cx, |input, cx| input.focus(window, cx));
             }
+            SidebarRegion::Bookmarks => {}
         });
         cx.notify();
     }
@@ -1469,6 +1511,16 @@ impl Workbench {
         let rowid = message.info.rowid;
         let part = row.part;
         let native_id = message.native_id.clone();
+        let session_key = document.key.clone();
+        let bookmarked = self
+            .settings
+            .bookmarks
+            .iter()
+            .any(|bookmark| {
+                bookmark.session == session_key && bookmark.message_id == native_id
+            });
+        let bookmark_native_id = native_id.clone();
+        let bookmark_preview = message.info.preview.clone();
         let collapsed = document.collapsed.contains(&native_id);
         let role = message.info.role;
         let label = format!(
@@ -1615,6 +1667,31 @@ impl Workbench {
                     .child(
                         h_flex()
                             .gap_1()
+                            .child(
+                                Button::new(("bookmark-message", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if bookmarked {
+                                        "Bookmarked"
+                                    } else {
+                                        "Bookmark"
+                                    })
+                                    .when(bookmarked, |button| {
+                                        button.text_color(cx.theme().warning)
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_bookmark(
+                                            Bookmark {
+                                                session: session_key.clone(),
+                                                message_id: bookmark_native_id.clone(),
+                                                ordinal: row.message,
+                                                role,
+                                                preview: bookmark_preview.clone(),
+                                            },
+                                            cx,
+                                        );
+                                    })),
+                            )
                             .child(
                                 Button::new(("fold", index))
                                     .ghost()
@@ -2581,9 +2658,10 @@ impl Render for Workbench {
         }
         let tab_strip = self.render_tab_strip(cx);
         let doc = self.render_document(cx);
-        let sidebar = if self.sidebar_region == SidebarRegion::Search {
-            self.render_search(cx)
-        } else {
+        let sidebar = match self.sidebar_region {
+            SidebarRegion::Search => self.render_search(cx),
+            SidebarRegion::Bookmarks => self.render_bookmarks(cx),
+            SidebarRegion::Sessions => {
             let (agent_filter, mut agent_choices) = {
                 let table = self.table.read(cx);
                 let delegate = table.delegate();
@@ -2721,6 +2799,7 @@ impl Render for Workbench {
                         ),
                 )
                 .into_any_element()
+            }
         };
         let index_button = self.render_index_button(cx);
         let search_status = if !self.search_state.is_empty() {
@@ -2759,6 +2838,9 @@ impl Render for Workbench {
             }))
             .on_action(cx.listener(|this, _: &ShowSessions, window, cx| {
                 this.show_region(SidebarRegion::Sessions, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowBookmarks, window, cx| {
+                this.show_region(SidebarRegion::Bookmarks, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindDocument, window, cx| {
                 if !this.find_visible {
@@ -2876,7 +2958,10 @@ impl Render for Workbench {
                     this.raw_view = None;
                 } else if this.find_visible {
                     this.close_find();
-                } else if this.sidebar_region == SidebarRegion::Search {
+                } else if matches!(
+                    this.sidebar_region,
+                    SidebarRegion::Search | SidebarRegion::Bookmarks
+                ) {
                     this.sidebar_region = SidebarRegion::Sessions;
                 }
                 this.doc_focus.focus(window, cx);
@@ -2973,6 +3058,7 @@ impl Render for Workbench {
                                                             },
                                                         ))
                                                         .child(Tab::new().label("Sessions"))
+                                                        .child(Tab::new().label("Bookmarks"))
                                                         .child(Tab::new().label("Search")),
                                                 ),
                                         )

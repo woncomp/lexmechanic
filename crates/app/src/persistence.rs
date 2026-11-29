@@ -1,6 +1,6 @@
 use crate::tabs::Tab;
 use anyhow::{Context, Result};
-use lexmechanic_core::model::TimeMode;
+use lexmechanic_core::model::{Role, TimeMode};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -22,6 +22,32 @@ pub struct Settings {
     pub positions: HashMap<String, ReadingPosition>,
     pub column_widths: Vec<f32>,
     pub sidebar_width: Option<f32>,
+    pub bookmarks: Vec<Bookmark>,
+}
+
+/// A user bookmark on a single message, identified by its session and native message id so it
+/// survives re-indexing (unlike SQLite rowids). `ordinal`, `role` and `preview` are captured at
+/// bookmark time for display in the bookmark list.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Bookmark {
+    pub session: String,
+    pub message_id: String,
+    pub ordinal: usize,
+    pub role: Role,
+    pub preview: String,
+}
+
+impl Default for Bookmark {
+    fn default() -> Self {
+        Self {
+            session: String::new(),
+            message_id: String::new(),
+            ordinal: 0,
+            role: Role::User,
+            preview: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
