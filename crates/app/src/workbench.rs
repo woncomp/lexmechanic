@@ -2046,9 +2046,8 @@ impl Workbench {
             .p_4()
             .gap_4()
             .child(
-                h_flex()
+                v_flex()
                     .gap_2()
-                    .flex_wrap()
                     .child(div().flex_1().child("Sources & reading preferences"))
                     .child(
                         Button::new("choose-source")
