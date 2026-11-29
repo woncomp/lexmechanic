@@ -1,6 +1,6 @@
 use super::Workbench;
-use lexmechanic_core::model::Role;
 use gpui_kit::{accesskit, component::ActiveTheme, prelude::FluentBuilder, *};
+use lexmechanic_core::model::Role;
 use std::{collections::HashSet, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -401,8 +401,8 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::{RailState, marker_background, marker_width, preview_text};
-    use lexmechanic_core::model::Role;
     use gpui_kit::{Background, hsla, linear_color_stop, linear_gradient, rgb};
+    use lexmechanic_core::model::Role;
 
     #[test]
     fn marker_colors_follow_role_in_light_and_dark_themes() {
@@ -492,8 +492,10 @@ mod tests {
 
     #[test]
     fn hover_pauses_follow_and_focus_tracks_current() {
-        let mut state = RailState::default();
-        state.pointer_inside = true;
+        let mut state = RailState {
+            pointer_inside: true,
+            ..Default::default()
+        };
         state.focus(Some(42));
         assert!(state.exploring());
         assert!(state.preview_for(42));

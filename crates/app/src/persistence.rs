@@ -1,6 +1,6 @@
 use crate::tabs::Tab;
-use lexmechanic_core::model::TimeMode;
 use anyhow::{Context, Result};
+use lexmechanic_core::model::TimeMode;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,

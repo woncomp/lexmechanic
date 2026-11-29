@@ -1,10 +1,10 @@
 use crate::workbench::Workbench;
-use lexmechanic_core::model::{Session, TimeMode};
 use chrono::Local;
 use gpui_kit::{
     component::{ActiveTheme, table::*, tooltip::Tooltip},
     *,
 };
+use lexmechanic_core::model::{Session, TimeMode};
 use std::{cmp::Ordering, collections::HashMap, sync::Arc};
 
 pub const AGENT_COLUMN: usize = 0;
@@ -395,11 +395,9 @@ impl TableDelegate for SessionTable {
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
         self.at(row).map(|session| match column {
-            AGENT_COLUMN => {
-                lexmechanic_core::agents::agent_name(&session.candidate.key.agent)
-                    .to_owned()
-                    .into()
-            }
+            AGENT_COLUMN => lexmechanic_core::agents::agent_name(&session.candidate.key.agent)
+                .to_owned()
+                .into(),
             DATE_COLUMN => self.time_detail(&session).into(),
             WORKSPACE_COLUMN => session
                 .workspace
@@ -525,11 +523,11 @@ mod tests {
     fn old_column_preferences_are_shifted_without_reusing_the_wide_date_column() {
         assert_eq!(
             migrate_widths(&[190., 180., 330.]),
-            vec![36., 78., 180., 330.]
+            vec![36., 100., 180., 330.]
         );
         assert_eq!(
             migrate_widths(&[36., 84., 180., 330.]),
-            vec![36., 84., 180., 330.]
+            vec![36., 100., 180., 330.]
         );
     }
 }

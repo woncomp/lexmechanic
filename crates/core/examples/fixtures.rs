@@ -1,3 +1,5 @@
+use anyhow::{Context, Result};
+use chrono::{TimeZone, Utc};
 use lexmechanic_core::{
     agents::{AgentAdapter, copilot_cli::CopilotCli},
     model::{Cancellation, TimeMode},
@@ -5,8 +7,6 @@ use lexmechanic_core::{
     search::{SearchCursor, SearchQuery},
     store::Store,
 };
-use anyhow::{Context, Result};
-use chrono::{TimeZone, Utc};
 use serde_json::json;
 use std::{
     fs,

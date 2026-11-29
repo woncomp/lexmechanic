@@ -341,7 +341,10 @@ fn document_search_paginates_occurrences_without_losing_or_duplicating_matches()
     let fixture = Fixture::new();
     let candidate = fixture.session(
         A,
-        &[start(), msg("assistant.message", "", &"Search ".repeat(600))],
+        &[
+            start(),
+            msg("assistant.message", "", &"Search ".repeat(600)),
+        ],
     );
     let mut store = Store::open(&fixture.database).unwrap();
     let session = fixture.index(&mut store, &candidate);

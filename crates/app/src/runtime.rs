@@ -1,4 +1,5 @@
 use crate::persistence::{self, Settings};
+use anyhow::{Context, Result};
 use lexmechanic_core::{
     agents::{
         AgentAdapter,
@@ -14,7 +15,6 @@ use lexmechanic_core::{
     snapshot::{DocumentSnapshot, SearchSnapshot},
     store::{MessageInfo, Store},
 };
-use anyhow::{Context, Result};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,

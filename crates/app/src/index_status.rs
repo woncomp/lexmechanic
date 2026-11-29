@@ -1,8 +1,4 @@
 use super::Workbench;
-use lexmechanic_core::{
-    agents::{agent_name, source_agent},
-    scan::ScanProgress,
-};
 use gpui_kit::{
     assets::IconName as Lucide,
     component::{
@@ -14,6 +10,10 @@ use gpui_kit::{
     },
     prelude::FluentBuilder,
     *,
+};
+use lexmechanic_core::{
+    agents::{agent_name, source_agent},
+    scan::ScanProgress,
 };
 use std::collections::BTreeMap;
 

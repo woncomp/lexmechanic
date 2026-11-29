@@ -17,6 +17,7 @@ public static class ReaderSmokeNative {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint key, uint mapType);
@@ -26,6 +27,8 @@ public static class ReaderSmokeNative {
 
 $env:COPILOT_HOME = (Resolve-Path -LiteralPath $CopilotHome).Path
 $env:LEXMECHANIC_DATA_DIR = [IO.Path]::GetFullPath($DataDirectory)
+# Keep native smoke runs away from the user's real Codex history.
+$env:CODEX_HOME = Join-Path $env:LEXMECHANIC_DATA_DIR 'empty-codex-home'
 if (Test-Path -LiteralPath (Join-Path $DataDirectory 'settings.json')) {
     throw 'Use a fresh application data directory so saved tabs cannot produce a false positive.'
 }
@@ -43,11 +46,19 @@ try {
         throw 'Lexmechanic did not open a responsive window.'
     }
     $window = $process.MainWindowHandle
+    $dpiScale = [ReaderSmokeNative]::GetDpiForWindow($window) / 96.0
+    if ($dpiScale -le 0) { throw 'Could not determine the window DPI.' }
+    function Send-SmokeClick([int]$X, [int]$Y) {
+        # GPUI expects physical client coordinates; the positions below are logical pixels.
+        $scaledX = [int][Math]::Round($X * $dpiScale)
+        $scaledY = [int][Math]::Round($Y * $dpiScale)
+        $position = [IntPtr](($scaledY -shl 16) -bor $scaledX)
+        [void][ReaderSmokeNative]::PostMessage($window, 0x0201, [IntPtr]1, $position)
+        [void][ReaderSmokeNative]::PostMessage($window, 0x0202, [IntPtr]0, $position)
+    }
     [void][ReaderSmokeNative]::SetForegroundWindow($window)
     # Open a visible fixture row in preview, then explicitly retain it by double-clicking.
-    $position = [IntPtr]((190 -shl 16) -bor 220)
-    [void][ReaderSmokeNative]::PostMessage($window, 0x0201, [IntPtr]1, $position)
-    [void][ReaderSmokeNative]::PostMessage($window, 0x0202, [IntPtr]0, $position)
+    Send-SmokeClick 190 220
     Start-Sleep -Seconds 2
     $scanCode = [ReaderSmokeNative]::MapVirtualKey(13, 0)
     [void][ReaderSmokeNative]::PostMessage($window, 0x0100, [IntPtr]13, [IntPtr](1 -bor ($scanCode -shl 16)))
@@ -55,28 +66,30 @@ try {
     Start-Sleep -Seconds 2
     $keyboardState = Get-Content -Raw -LiteralPath (Join-Path $DataDirectory 'settings.json') | ConvertFrom-Json
     if ($keyboardState.tabs.Count -lt 1) { throw 'Enter did not retain the selected session.' }
-    foreach ($click in 1..2) {
-        [void][ReaderSmokeNative]::PostMessage($window, 0x0201, [IntPtr]1, $position)
-        [void][ReaderSmokeNative]::PostMessage($window, 0x0202, [IntPtr]0, $position)
-        Start-Sleep -Milliseconds 80
-    }
+    Send-SmokeClick 190 220
+    Start-Sleep -Milliseconds 80
+    Send-SmokeClick 190 220
     Start-Sleep -Seconds 2
     if ($NavigateToSecondMessage) {
         $client = [ReaderSmokeNative+Rect]::new()
         [void][ReaderSmokeNative]::GetClientRect($window, [ref]$client)
-        $navigationPosition = [IntPtr]((169 -shl 16) -bor ($client.Right - 20))
-        [void][ReaderSmokeNative]::PostMessage($window, 0x0201, [IntPtr]1, $navigationPosition)
-        [void][ReaderSmokeNative]::PostMessage($window, 0x0202, [IntPtr]0, $navigationPosition)
+        # The five 12 px rail markers are centered; click the second marker's center.
+        Send-SmokeClick ([int]($client.Right / $dpiScale - 20)) ([int]($client.Bottom / $dpiScale / 2 - 12))
         Start-Sleep -Seconds 2
     }
-    # Send Unicode through the real native input path, not through application state.
-    $searchPosition = [IntPtr]((27 -shl 16) -bor 500)
-    [void][ReaderSmokeNative]::PostMessage($window, 0x0201, [IntPtr]1, $searchPosition)
-    [void][ReaderSmokeNative]::PostMessage($window, 0x0202, [IntPtr]0, $searchPosition)
+    # Open Search through its region tab and send Unicode through the native input path.
+    Send-SmokeClick 400 16
+    Start-Sleep -Milliseconds 300
+    Send-SmokeClick 220 56
     foreach ($character in 'search'.ToCharArray()) {
         [void][ReaderSmokeNative]::PostMessage($window, 0x0102, [IntPtr][int]$character, [IntPtr]0)
     }
     Start-Sleep -Seconds 2
+    # Switch regions without losing the query or results, then return for the screenshot.
+    Send-SmokeClick 320 16
+    Start-Sleep -Milliseconds 300
+    Send-SmokeClick 400 16
+    Start-Sleep -Milliseconds 300
     $process.Refresh()
     if ($process.HasExited -or -not $process.Responding) { throw 'Application stopped responding during preview.' }
     if ($Screenshot) {

@@ -1,6 +1,5 @@
 use super::{Workbench, message_rail::role_accent};
 use crate::{runtime::SEARCH_HIT_LIMIT, session_table::SessionTable};
-use lexmechanic_core::search::{HitKind, SearchHit, find_ranges};
 use chrono::{DateTime, Utc};
 use gpui_kit::{
     component::{
@@ -11,6 +10,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
+use lexmechanic_core::search::{HitKind, SearchHit, find_ranges};
 use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
 
 /// Rows have fixed heights so the scroll extent is known before any row is drawn.
@@ -483,12 +483,12 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::{HEADER_HEIGHT, HIT_HEIGHT, SearchResults, SearchRow, SearchScroll, row_splices};
+    use chrono::{DateTime, TimeZone, Utc};
+    use gpui_kit::{ListOffset, component::scroll::ScrollbarHandle, px};
     use lexmechanic_core::{
         model::Role,
         search::{HitKind, SearchHit},
     };
-    use chrono::{DateTime, TimeZone, Utc};
-    use gpui_kit::{ListOffset, component::scroll::ScrollbarHandle, px};
     use std::collections::HashSet;
 
     fn hit(session: &str, kind: HitKind) -> SearchHit {

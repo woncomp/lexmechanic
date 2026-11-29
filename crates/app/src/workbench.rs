@@ -6,11 +6,6 @@ use crate::{
     session_table::{DATE_COLUMN, SORT_SELECTOR_HEADER_WIDTH, SessionTable, migrate_widths},
     tabs::Tabs,
 };
-use lexmechanic_core::{
-    model::{Cancellation, Role, Session, TimeMode},
-    scan::{ScanEvent, ScanProgress},
-    search::{HitKind, SearchCursor, SearchHit, SearchQuery},
-};
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants},
@@ -18,12 +13,18 @@ use gpui_kit::{
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
         resizable::{ResizableState, h_resizable, resizable_panel},
         scroll::ScrollableElement,
+        tab::{Tab, TabBar},
         table::{DataTable, TableEvent, TableState},
         text::{RangeHighlight, TextView, TextViewState},
         *,
     },
     prelude::FluentBuilder,
     *,
+};
+use lexmechanic_core::{
+    model::{Cancellation, Role, Session, TimeMode},
+    scan::{ScanEvent, ScanProgress},
+    search::{HitKind, SearchCursor, SearchHit, SearchQuery},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -48,6 +49,7 @@ actions!(
     reader,
     [
         FindAll,
+        ShowSessions,
         FindDocument,
         CloseTab,
         ReopenTab,
@@ -65,6 +67,43 @@ actions!(
 );
 
 const TAB_HEIGHT: Pixels = px(32.);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidebarRegion {
+    Sessions,
+    Search,
+}
+
+impl SidebarRegion {
+    const fn tab_index(self) -> usize {
+        match self {
+            Self::Sessions => 0,
+            Self::Search => 1,
+        }
+    }
+
+    const fn from_tab_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::Sessions),
+            1 => Some(Self::Search),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod sidebar_region_tests {
+    use super::SidebarRegion;
+
+    #[test]
+    fn sidebar_region_tab_indices_round_trip() {
+        for (index, region) in [(0, SidebarRegion::Sessions), (1, SidebarRegion::Search)] {
+            assert_eq!(region.tab_index(), index);
+            assert_eq!(SidebarRegion::from_tab_index(index), Some(region));
+        }
+        assert_eq!(SidebarRegion::from_tab_index(2), None);
+    }
+}
 
 /// The data directories the user can add, one per kind of source.
 #[derive(Clone, Copy)]
@@ -142,7 +181,9 @@ pub struct Workbench {
     search_rows: Vec<SearchRow>,
     search_scroll: SearchScroll,
     collapsed_groups: HashSet<String>,
+    /// Whether the current hits belong to global search rather than local document find.
     search_mode: bool,
+    sidebar_region: SidebarRegion,
     find_visible: bool,
     diagnostics: Vec<String>,
     status: String,
@@ -335,6 +376,7 @@ impl Workbench {
         ));
         cx.bind_keys([
             KeyBinding::new("ctrl-shift-f", FindAll, Some("Lexmechanic")),
+            KeyBinding::new("ctrl-shift-s", ShowSessions, Some("Lexmechanic")),
             KeyBinding::new("ctrl-f", FindDocument, Some("Lexmechanic")),
             KeyBinding::new("ctrl-w", CloseTab, Some("Lexmechanic")),
             KeyBinding::new("ctrl-shift-t", ReopenTab, Some("Lexmechanic")),
@@ -396,6 +438,7 @@ impl Workbench {
             search_scroll: SearchScroll::new(),
             collapsed_groups: HashSet::new(),
             search_mode: false,
+            sidebar_region: SidebarRegion::Sessions,
             find_visible: false,
             diagnostics: Vec::new(),
             status:
@@ -438,8 +481,7 @@ impl Workbench {
 
     fn open_logs(&mut self, cx: &mut Context<Self>) {
         self.save_position();
-        self.tabs
-            .open(LOGS_TAB.to_owned(), "Logs".to_owned(), true);
+        self.tabs.open(LOGS_TAB.to_owned(), "Logs".to_owned(), true);
         self.raw_view = None;
         self.save_due = Some(Instant::now() + Duration::from_secs(1));
         cx.notify();
@@ -587,10 +629,7 @@ impl Workbench {
                         "Ready · local main conversations · newest modified sessions scanned first"
                             .into()
                     } else {
-                        format!(
-                            "Scan finished with {} log entries",
-                            self.diagnostics.len()
-                        )
+                        format!("Scan finished with {} log entries", self.diagnostics.len())
                     };
                 }
                 Event::SearchFailed {
@@ -890,15 +929,14 @@ impl Workbench {
         let key = session.candidate.key.storage_key();
         self.tabs.open(key.clone(), session.name.clone(), permanent);
         self.report(
-            self.runtime
-                .retain_documents(
-                    self.tabs
-                        .items
-                        .iter()
-                        .filter(|tab| tab.key != SETTINGS_TAB && tab.key != LOGS_TAB)
-                        .map(|tab| tab.key.clone())
-                        .collect(),
-                ),
+            self.runtime.retain_documents(
+                self.tabs
+                    .items
+                    .iter()
+                    .filter(|tab| tab.key != SETTINGS_TAB && tab.key != LOGS_TAB)
+                    .map(|tab| tab.key.clone())
+                    .collect(),
+            ),
         );
         self.save_due = Some(Instant::now() + Duration::from_secs(1));
         self.load_document(session, cx);
@@ -1117,6 +1155,21 @@ impl Workbench {
         .any(|input| Focusable::focus_handle(input.read(cx), cx).contains_focused(window, cx))
     }
 
+    fn show_region(&mut self, region: SidebarRegion, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_region = region;
+        // Focus after the destination has been mounted, including on its first appearance.
+        cx.on_next_frame(window, move |this, window, cx| match region {
+            SidebarRegion::Sessions => {
+                this.table.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            SidebarRegion::Search => {
+                this.search_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+        });
+        cx.notify();
+    }
+
     fn change_font(&mut self, delta: f32, cx: &mut Context<Self>) {
         self.settings.font_size =
             Some((self.settings.font_size.unwrap_or(15.) + delta).clamp(11., 26.));
@@ -1246,15 +1299,14 @@ impl Workbench {
         self.save_position();
         self.tabs.close(key);
         self.report(
-            self.runtime
-                .retain_documents(
-                    self.tabs
-                        .items
-                        .iter()
-                        .filter(|tab| tab.key != SETTINGS_TAB && tab.key != LOGS_TAB)
-                        .map(|tab| tab.key.clone())
-                        .collect(),
-                ),
+            self.runtime.retain_documents(
+                self.tabs
+                    .items
+                    .iter()
+                    .filter(|tab| tab.key != SETTINGS_TAB && tab.key != LOGS_TAB)
+                    .map(|tab| tab.key.clone())
+                    .collect(),
+            ),
         );
         if let Some(key) = self.tabs.active.clone() {
             self.activate(&key, window, cx);
@@ -1970,6 +2022,12 @@ impl Workbench {
             .gap_2()
             .pt_2()
             .child(
+                div()
+                    .w_full()
+                    .px_2()
+                    .child(Input::new(&self.search_input).cleanable(true)),
+            )
+            .child(
                 h_flex()
                     .px_2()
                     .gap_1()
@@ -2049,13 +2107,28 @@ impl Workbench {
                     .w_full()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(
-                        list(self.search_scroll.list.clone(), move |index, _, cx| {
-                            owner.update(cx, |this, cx| this.render_search_row(index, cx))
-                        })
-                        .size_full(),
-                    )
-                    .vertical_scrollbar(&self.search_scroll),
+                    .when(self.search_mode, |results| {
+                        results
+                            .child(
+                                list(self.search_scroll.list.clone(), move |index, _, cx| {
+                                    owner.update(cx, |this, cx| this.render_search_row(index, cx))
+                                })
+                                .size_full(),
+                            )
+                            .vertical_scrollbar(&self.search_scroll)
+                    })
+                    .when(!self.search_mode, |results| {
+                        results.child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Search titles and messages"),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -2236,10 +2309,12 @@ impl Workbench {
             .p_4()
             .gap_2()
             .children(if self.diagnostics.is_empty() {
-                vec![div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("No log entries yet.")]
+                vec![
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("No log entries yet."),
+                ]
             } else {
                 self.diagnostics
                     .iter()
@@ -2506,7 +2581,7 @@ impl Render for Workbench {
         }
         let tab_strip = self.render_tab_strip(cx);
         let doc = self.render_document(cx);
-        let sidebar = if self.search_mode {
+        let sidebar = if self.sidebar_region == SidebarRegion::Search {
             self.render_search(cx)
         } else {
             let (agent_filter, mut agent_choices) = {
@@ -2595,8 +2670,7 @@ impl Render for Workbench {
                                         let owner = menu_owner.clone();
                                         let agent_id = agent.clone();
                                         let label =
-                                            lexmechanic_core::agents::agent_name(agent)
-                                                .to_owned();
+                                            lexmechanic_core::agents::agent_name(agent).to_owned();
                                         menu = menu.item(PopupMenuItem::new(label).on_click(
                                             move |_, _, cx| {
                                                 let _ = owner.update(cx, |this, cx| {
@@ -2681,8 +2755,10 @@ impl Render for Workbench {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|this, _: &FindAll, window, cx| {
-                this.search_input
-                    .update(cx, |input, cx| input.focus(window, cx))
+                this.show_region(SidebarRegion::Search, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowSessions, window, cx| {
+                this.show_region(SidebarRegion::Sessions, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindDocument, window, cx| {
                 if !this.find_visible {
@@ -2800,9 +2876,8 @@ impl Render for Workbench {
                     this.raw_view = None;
                 } else if this.find_visible {
                     this.close_find();
-                } else if this.search_mode {
-                    this.search_mode = false;
-                    this.query_cancel.cancel();
+                } else if this.sidebar_region == SidebarRegion::Search {
+                    this.sidebar_region = SidebarRegion::Sessions;
                 }
                 this.doc_focus.focus(window, cx);
                 cx.notify();
@@ -2813,52 +2888,6 @@ impl Render for Workbench {
             )
             .on_action(
                 cx.listener(|this, _: &PreviousHit, window, cx| this.step_hit(true, window, cx)),
-            )
-            .child(
-                h_flex()
-                    .h(px(40.))
-                    .px_3()
-                    .gap_2()
-                    .bg(cx.theme().title_bar)
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Lexmechanic"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.search_input).cleanable(true)),
-                    )
-                    .child(
-                        Button::new("refresh")
-                            .icon(IconName::RefreshCw)
-                            .ghost()
-                            .small()
-                            .tooltip("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    )
-                    .child(
-                        Button::new("settings")
-                            .icon(IconName::Settings)
-                            .ghost()
-                            .small()
-                            .tooltip("Settings")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.save_position();
-                                this.tabs.open(
-                                    SETTINGS_TAB.to_owned(),
-                                    "Settings".to_owned(),
-                                    true,
-                                );
-                                this.save_due = Some(Instant::now() + Duration::from_secs(1));
-                                this.raw_view = None;
-                                cx.notify();
-                            })),
-                    ),
             )
             .child(
                 div().flex_1().min_h_0().child(
@@ -2887,16 +2916,64 @@ impl Render for Workbench {
                                             h_flex()
                                                 .px_3()
                                                 .h(TAB_HEIGHT)
-                                                .justify_between()
+                                                .gap_1()
                                                 .bg(cx.theme().tab_bar)
                                                 .border_b_1()
                                                 .border_color(cx.theme().border)
                                                 .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child("SESSIONS"),
+                                                    Button::new("refresh")
+                                                        .icon(IconName::RefreshCw)
+                                                        .ghost()
+                                                        .small()
+                                                        .tooltip("Refresh")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.refresh(cx)
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("settings")
+                                                        .icon(IconName::Settings)
+                                                        .ghost()
+                                                        .small()
+                                                        .tooltip("Settings")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.save_position();
+                                                            this.tabs.open(
+                                                                SETTINGS_TAB.to_owned(),
+                                                                "Settings".to_owned(),
+                                                                true,
+                                                            );
+                                                            this.save_due = Some(
+                                                                Instant::now()
+                                                                    + Duration::from_secs(1),
+                                                            );
+                                                            this.raw_view = None;
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                                .child(div().flex_1().min_w_0())
+                                                .child(
+                                                    TabBar::new("sidebar-regions")
+                                                        .segmented()
+                                                        .flex_shrink_0()
+                                                        .selected_index(
+                                                            self.sidebar_region.tab_index(),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            |this, index: &usize, window, cx| {
+                                                                if let Some(region) =
+                                                                    SidebarRegion::from_tab_index(
+                                                                        *index,
+                                                                    )
+                                                                {
+                                                                    this.show_region(
+                                                                        region, window, cx,
+                                                                    );
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(Tab::new().label("Sessions"))
+                                                        .child(Tab::new().label("Search")),
                                                 ),
                                         )
                                         .child(div().flex_1().min_h_0().child(sidebar)),

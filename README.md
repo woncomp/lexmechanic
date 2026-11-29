@@ -13,7 +13,7 @@ Run `Lexmechanic.exe` from the portable package. On first launch, it scans CLI /
 - Click a row for a temporary preview. Double-click, press Enter, choose **Keep tab**, or double-click a tab to open it persistently. At most one preview tab is open; existing tabs are not duplicated. Drag tabs to reorder them, or right-click to close other tabs or tabs to the right.
 - The right pane presents top-level User / Assistant messages as Notebook cells, with Markdown, syntax highlighting, folding, text selection and copying, raw message text, and Markdown export.
 - The far-right pane navigates individual messages: hover over the bar to preview a message, click a bar or enter a message number to jump to it. Long sessions use a separately scrolling navigation list. Focus the navigation with the keyboard, then use Up / Down to preview, Enter / Space to jump, and Esc to close the preview.
-- Search all indexed top-level conversations from the top bar; use `Ctrl+F` to find text in the current session. Search uses case-insensitive literal substrings after Unicode normalization; input is not interpreted as regex, SQL, or search syntax.
+- Search all indexed top-level conversations from the **Search** tab in the left panel; use `Ctrl+F` to find text in the current session. Search uses case-insensitive literal substrings after Unicode normalization; input is not interpreted as regex, SQL, or search syntax.
 - **A new global search prepares the index first**: if launch or **Refresh** is still running, search waits for it. It then checks only for new content in sessions already in the list; it does not enumerate directories again. Sessions newly created on disk appear in the list and search after **Refresh**.
 - **Search results stay fixed**: the query and all pages come from the same read view, and **Next page / More matches** use that result snapshot. Disk additions, **Refresh**, and **Reload** do not restart a completed search or add new matches. Press Enter or submit the query again to check for new content. If an old match is no longer valid, the app reports that instead of jumping to another message.
 - **Documents update only on request**: each open tab keeps its own content snapshot, so a new search updating the index does not change an open document. **Reload** rereads the session; Follow has been removed, so documents do not automatically follow appended content. Find, copy, and export use the current document version.
@@ -48,7 +48,8 @@ VS Code appended deltas can rewrite existing replies, so when new content is exp
 
 | Shortcut | Action |
 | --- | --- |
-| Ctrl+Shift+F | Search all sessions |
+| Ctrl+Shift+F | Open the Search tab and search all sessions |
+| Ctrl+Shift+S | Open the Sessions tab and focus the session list |
 | Ctrl+F | Find in the current session |
 | Up / Down | Select a row in the session list |
 | Space / Enter | Preview / persistently open the selected row |
