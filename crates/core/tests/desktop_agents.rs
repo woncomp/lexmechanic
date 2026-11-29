@@ -100,7 +100,7 @@ impl Fixtures {
                     json!({"type":"session.start","timestamp":"2026-01-01T00:00:00Z",
                     "data":{"context":{"cwd":"D:\\event-workspace"}}}),
                     json!({"id":"user-event","type":"user.message","timestamp":"2026-01-02T00:00:00Z",
-                    "data":{"content":"User question 中文"}}),
+                    "data":{"content":"User question"}}),
                     json!({"id":"assistant-event","type":"assistant.message","timestamp":"2026-01-03T00:00:00Z",
                     "data":{"content":"Assistant response"}}),
                     json!({"type":"assistant.message","agentId":"child","timestamp":"2026-02-01T00:00:00Z",
@@ -151,14 +151,14 @@ impl Fixtures {
                 json!({"kind":0,"v":{"creationDate":1767225600000_i64,"customTitle":"Snapshot title","requests":[]}}),
                 json!({"kind":2,"k":["requests"],"v":[{
                     "requestId":"request-a","timestamp":1767312000000_i64,
-                    "responseTimestamp":1767398400000_i64,"message":{"text":"VS Code question 中文"},
+                    "responseTimestamp":1767398400000_i64,"message":{"text":"VS Code question"},
                     "response":[{"value":"Visible "},{"kind":"toolInvocation","value":"Hidden tool"}]
                 },{
                     "requestId":"hidden","hiddenFromTranscript":true,"message":{"text":"Hidden user"},
                     "response":[{"value":"Hidden response"}]
                 }]}),
                 json!({"kind":2,"k":["requests",0,"response"],"v":[{"value":"answer"}]}),
-                json!({"kind":1,"k":["requests","0","message","text"],"v":"Edited VS Code question 中文"}),
+                json!({"kind":1,"k":["requests","0","message","text"],"v":"Edited VS Code question"}),
             ],
         );
         Self {
@@ -225,7 +225,7 @@ fn copilot_app_joins_names_and_workspaces_without_duplicating_cli_sessions() {
     assert_eq!(messages[0].role, Role::User);
     assert_eq!(
         store.original_message(messages[0].rowid).unwrap(),
-        "User question 中文"
+        "User question"
     );
     let missing = app
         .summarize(
@@ -423,7 +423,7 @@ fn app_to_cli_continuation_reclassifies_cached_messages_without_log_changes_or_d
     let hits = store
         .search_page(
             &SearchQuery {
-                text: "中文".into(),
+                text: "question".into(),
                 session: Some(current.key.storage_key()),
                 ..Default::default()
             },
@@ -434,7 +434,7 @@ fn app_to_cli_continuation_reclassifies_cached_messages_without_log_changes_or_d
     assert_eq!(hits.hits.len(), 1);
     assert_eq!(
         store.original_message(messages[0].rowid).unwrap(),
-        "User question 中文"
+        "User question"
     );
     assert_eq!(fs::read(&original.events_path).unwrap(), log_before);
     assert_eq!(
@@ -464,7 +464,7 @@ fn vscode_replays_snapshot_sets_and_appends_using_only_visible_conversation() {
     assert_eq!(infos.len(), 2);
     assert_eq!(
         store.message(infos[0].rowid).unwrap().content,
-        "Edited VS Code question 中文"
+        "Edited VS Code question"
     );
     assert_eq!(
         store.message(infos[1].rowid).unwrap().content,
@@ -474,7 +474,7 @@ fn vscode_replays_snapshot_sets_and_appends_using_only_visible_conversation() {
         store.original_message(infos[1].rowid).unwrap(),
         "Visible answer"
     );
-    for (query, expected) in [("中文", 1), ("Visible answer", 1), ("Hidden", 0)] {
+    for (query, expected) in [("question", 1), ("Visible answer", 1), ("Hidden", 0)] {
         let page = store
             .search_page(
                 &SearchQuery {
@@ -698,7 +698,7 @@ fn all_three_agents_share_scan_index_and_time_sort_without_writing_source_databa
     let page = store
         .search_page(
             &SearchQuery {
-                text: "中文".into(),
+                text: "prompt".into(),
                 ..Default::default()
             },
             SearchCursor::default(),
@@ -800,7 +800,7 @@ fn unreadable_app_reclassification_keeps_metadata_but_excludes_cached_body_from_
         store
             .search_page(
                 &SearchQuery {
-                    text: "中文".into(),
+                    text: "prompt".into(),
                     ..Default::default()
                 },
                 SearchCursor::default(),

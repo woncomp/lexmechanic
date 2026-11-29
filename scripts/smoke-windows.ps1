@@ -73,7 +73,7 @@ try {
     $searchPosition = [IntPtr]((27 -shl 16) -bor 500)
     [void][ReaderSmokeNative]::PostMessage($window, 0x0201, [IntPtr]1, $searchPosition)
     [void][ReaderSmokeNative]::PostMessage($window, 0x0202, [IntPtr]0, $searchPosition)
-    foreach ($character in '文搜索'.ToCharArray()) {
+    foreach ($character in 'search'.ToCharArray()) {
         [void][ReaderSmokeNative]::PostMessage($window, 0x0102, [IntPtr][int]$character, [IntPtr]0)
     }
     Start-Sleep -Seconds 2

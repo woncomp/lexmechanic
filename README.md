@@ -1,79 +1,79 @@
 # Lexmechanic
 
-基于 Rust / GPUI 的 Windows x64 桌面会话阅读器。只读扫描本机 Agent 缓存，在一个工作台中浏览、搜索和导出历史对话。支持 **Copilot CLI、Copilot App、Codex、VS Code 中的 GitHub Copilot Chat，以及 VS Code Agents 窗口中的 Copilot / Codex / Claude 会话**；无需 GitHub 登录、Python 或模型服务。
+A Windows x64 desktop session reader built with Rust and GPUI. It scans local Agent caches in read-only mode so you can browse, search, and export conversation history in one workspace. It supports **Copilot CLI, Copilot App, Codex, GitHub Copilot Chat in VS Code, and Copilot / Codex / Claude sessions in the VS Code Agents window**; no GitHub sign-in, Python, or model service is required.
 
-## 使用
+## Usage
 
-运行便携包中的 `Lexmechanic.exe`。首次启动扫描 `COPILOT_HOME`（未设置时为 `%USERPROFILE%\.copilot`）中的 CLI / App 会话，并自动发现 `%APPDATA%\Code\User` 与 `%APPDATA%\Code - Insiders\User` 中的 VS Code Copilot 会话；存在 `globalStorage\agent-host.db` 时同时读取 VS Code Agents 会话（Codex 默认读 `CODEX_HOME` 或 `%USERPROFILE%\.codex`，Claude 默认读 `CLAUDE_CONFIG_DIR` 或 `%USERPROFILE%\.claude`）。Codex 自身的会话默认读取同一个 Codex 目录，可在 **Add Codex home…** 选择其他包含 `sessions` 或 `archived_sessions` 的目录。可在 **Settings → Add Copilot home…** 选择包含 `session-state` 或 App `data.db` 的目录，在 **Add VS Code User…** 选择包含 `globalStorage` 和 `workspaceStorage` 的 VS Code `User` 目录。
+Run `Lexmechanic.exe` from the portable package. On first launch, it scans CLI / App sessions under `COPILOT_HOME` (defaults to `%USERPROFILE%\.copilot`) and discovers VS Code Copilot sessions under `%APPDATA%\Code\User` and `%APPDATA%\Code - Insiders\User`. If `globalStorage\agent-host.db` exists, it also reads VS Code Agents sessions (Codex defaults to `CODEX_HOME` or `%USERPROFILE%\.codex`; Claude defaults to `CLAUDE_CONFIG_DIR` or `%USERPROFILE%\.claude`). Codex sessions are read from the same Codex directory by default; use **Add Codex home…** to choose another directory containing `sessions` or `archived_sessions`. In **Settings**, use **Add Copilot home…** to choose a directory containing `session-state` or the App `data.db`, and **Add VS Code User…** to choose a VS Code `User` directory containing `globalStorage` and `workspaceStorage`.
 
-- 左侧四列表格：无标题的 Agent 图标列、日期、workspace、会话名。悬停图标显示对应 Agent 名称。Date 只显示 `MM-DD`，悬停显示完整本地日期、时间及 UTC 偏移；排序仍使用完整时间，不按月日文本排序。旧版列宽自动迁移，日期默认缩窄。
-- **扫描顺序与展示排序独立**：每个 Agent 在独立工作线程中按日志文件修改时间从新到旧扫描，覆盖全部历史；结果按消息时间插入统一总表。
-- **列表只手动更新**：仅启动或用户 Refresh 重新枚举来源。磁盘文件、数据库 WAL 或无关目录变化不会触发扫描；筛选和排序不访问磁盘。
-- 点击 **Latest message / First assistant** 切换时间模式。首条 Assistant 的时间缺失或无效时排末，不回退到创建时间。时间在内部统一为 UTC，界面显示本地时间。
-- 单击行临时预览，双击、Enter、**Keep tab** 或双击标签常驻打开。最多一个预览标签；已有标签不会重复打开。可拖动标签排序，右键关闭其他或右侧标签。
-- 右侧以 Notebook 单元呈现顶层 User / Assistant 消息，支持 Markdown、代码高亮、折叠、选择复制、原始消息文本和 Markdown 导出。
-- 最右侧为逐消息导航：悬停横条预览消息，点击横条或输入消息编号定位；长会话使用独立滚动的导航列表。键盘聚焦导航后可用 Up / Down 预览、Enter / Space 跳转，Esc 关闭预览。
-- 顶部搜索全部已索引主对话；`Ctrl+F` 查找当前会话。搜索为 Unicode 规范化后的大小写不敏感字面子串，不将输入解释成正则、SQL 或搜索语法。中文一、二字查询也可使用。
-- **新全局搜索先准备索引**：若启动 / Refresh 尚未完成则先等待；随后只检查当前列表已有会话的新内容，不重新枚举目录。磁盘中新建的会话要到 Refresh 后才会进入列表和搜索。
-- **搜索结果固定**：查询与全部分页来自同一个读视图，**Next page / More matches** 读取该次结果快照。磁盘追加、Refresh 或 Reload 都不会重启已完成搜索或混入新命中；按 Enter 或重新提交查询才重新核对内容。旧命中失效时明确提示，不跳到别的消息。
-- **文档只手动更新**：每个打开的标签保留自己的内容快照，新搜索更新索引也不改变旧文档。**Reload** 才重新读取该会话；已移除 Follow，不自动追尾。文档内查找、复制和导出使用当前文档版本。
-- **不可读条目**：保留名称等元数据，打开时在阅读区显示“无法读取 session 内容”及原因，不回退为旧缓存正文。它们不参与活动正文索引或新搜索，也不计入 indexed 分子和索引目标分母；状态栏单独显示 unreadable / failed。
-- 常驻标签、阅读位置、折叠、主题、字号与列宽保存在应用自身目录；临时预览不会在重启后恢复。
+- Four-column table on the left: an untitled Agent icon column, date, workspace, and session name. Hover over an icon to see the Agent name. Date shows `MM-DD`; hover to see the full local date, time, and UTC offset. Sorting uses the full timestamp, not the displayed month and day. Older column widths are migrated automatically; the date column is narrower by default.
+- **Scan order is independent of display order**: each Agent is scanned on its own worker thread, newest log-file modification time first, across all history. Results are inserted into one table by message time.
+- **The list updates only on request**: sources are enumerated at launch or when you select **Refresh**. Changes to files, database WALs, or unrelated directories do not trigger a scan; filtering and sorting do not access the disk.
+- Click **Latest message / First assistant** to switch the time mode. If the first Assistant timestamp is missing or invalid, the session sorts last; creation time is not used as a fallback. Times are normalized to UTC internally and displayed in local time.
+- Click a row for a temporary preview. Double-click, press Enter, choose **Keep tab**, or double-click a tab to open it persistently. At most one preview tab is open; existing tabs are not duplicated. Drag tabs to reorder them, or right-click to close other tabs or tabs to the right.
+- The right pane presents top-level User / Assistant messages as Notebook cells, with Markdown, syntax highlighting, folding, text selection and copying, raw message text, and Markdown export.
+- The far-right pane navigates individual messages: hover over the bar to preview a message, click a bar or enter a message number to jump to it. Long sessions use a separately scrolling navigation list. Focus the navigation with the keyboard, then use Up / Down to preview, Enter / Space to jump, and Esc to close the preview.
+- Search all indexed top-level conversations from the top bar; use `Ctrl+F` to find text in the current session. Search uses case-insensitive literal substrings after Unicode normalization; input is not interpreted as regex, SQL, or search syntax.
+- **A new global search prepares the index first**: if launch or **Refresh** is still running, search waits for it. It then checks only for new content in sessions already in the list; it does not enumerate directories again. Sessions newly created on disk appear in the list and search after **Refresh**.
+- **Search results stay fixed**: the query and all pages come from the same read view, and **Next page / More matches** use that result snapshot. Disk additions, **Refresh**, and **Reload** do not restart a completed search or add new matches. Press Enter or submit the query again to check for new content. If an old match is no longer valid, the app reports that instead of jumping to another message.
+- **Documents update only on request**: each open tab keeps its own content snapshot, so a new search updating the index does not change an open document. **Reload** rereads the session; Follow has been removed, so documents do not automatically follow appended content. Find, copy, and export use the current document version.
+- **Unreadable entries**: names and other metadata are retained. When opened, the reading pane shows “Unable to read session content” and the reason; it does not fall back to old cached content. These entries are excluded from active content indexing, new searches, the indexed numerator, and the index-target denominator. The status bar reports unreadable / failed counts separately.
+- Persistent tabs, reading positions, folds, theme, font size, and column widths are saved in the app's own data directory. Temporary previews are not restored after restart.
 
-主对话不包含工具调用、子 Agent 和纯系统注入。已知系统包装后的真实用户文本会保留，**Raw** 可查看来源仍可用的原始消息文本。附件只显示元数据，不自动打开附件、远程图片或执行任何会话内容。外部 HTTP(S) 链接仅在主动点击后交给浏览器。
+Top-level conversations exclude tool calls, subagents, and system-only injections. Real user text inside known system wrappers is retained; **Raw** shows original message text when the source is still available. Attachments are shown as metadata only: the app does not open attachments or remote images automatically, or execute session content. External HTTP(S) links are handed to the browser only when clicked.
 
-### 各来源的读取方式
+### How Each Source Is Read
 
-| 来源 | 会话元数据 | 对话内容 |
+| Source | Session metadata | Conversation content |
 | --- | --- | --- |
-| Copilot CLI | `session-state\<id>\workspace.yaml` 中的 `client_name` / `last_client_name` 标记与名称 | `events.jsonl` 中的顶层用户和助手消息 |
-| Copilot App | 只读查询 `data.db` 的 `sessions` / `workspaces`；workspace 路径从 `workspace.yaml` 或 `session-store.db` 补充 | 同目录下的 `session-state\<id>\events.jsonl`，与 CLI 共用消息过滤规则 |
-| VS Code | `globalStorage\github.copilot-chat\session-store.db` 中的 Copilot Chat 会话；各 workspace 的 `state.vscdb` 中的标题索引 | `workspaceStorage\<workspace>\chatSessions\<id>.jsonl` 的会话快照与增量重放 |
-| Codex | 只读读取 Codex 目录中版本最高的 `state_<n>.sqlite` 的 `threads`（名称、`source`、`originator`）和 `session_index.jsonl` 的 `thread_name`；`session_index.jsonl` 的名称优先，缺失时用首条用户消息 | `sessions\Y\M\D` 与 `archived_sessions` 中的 `rollout-*-<thread>[_<page>].jsonl[.zst]`，读取 `item_completed` 的用户与助手消息 |
-| VS Code Agents - Copilot | 只读查询 `globalStorage\agent-host.db`（`sessions_v2` / `chats_v2`）中 `copilotcli` 会话的标题与工作目录 | 经 `sdkSessionId` 找到 `session-state\<sdk>\events.jsonl`，与 CLI 共用消息过滤规则 |
-| VS Code Agents - Claude | 同上，`claude` 会话 | 经 `sdkSessionId` 找到 `<claude>\projects\*\<sdk>.jsonl`，只保留真实用户提示和助手文字 |
-| VS Code Agents - Codex | 同上，`codex` 会话 | 经 `agentSessionData\<id>\session.db` 的 `codex.threadId` 找到 `sessions` 或 `archived_sessions` 中的 `rollout-*-<thread>.jsonl[.zst]`，读取 `item_completed` 的用户与助手消息 |
+| Copilot CLI | `client_name` / `last_client_name` markers and names in `session-state\<id>\workspace.yaml` | Top-level user and assistant messages in `events.jsonl` |
+| Copilot App | Read-only queries of `sessions` / `workspaces` in `data.db`; workspace paths are supplemented from `workspace.yaml` or `session-store.db` | `session-state\<id>\events.jsonl` in the same directory, using the CLI message filters |
+| VS Code | Copilot Chat sessions in `globalStorage\github.copilot-chat\session-store.db`; title indexes in each workspace's `state.vscdb` | Session snapshots and incremental replay from `workspaceStorage\<workspace>\chatSessions\<id>.jsonl` |
+| Codex | Read-only access to `threads` (name, `source`, `originator`) in the highest-version `state_<n>.sqlite` in the Codex directory and `thread_name` in `session_index.jsonl`; the index name takes precedence, with the first user message used if it is missing | User and assistant `item_completed` messages in `rollout-*-<thread>[_<page>].jsonl[.zst]` under `sessions\Y\M\D` and `archived_sessions` |
+| VS Code Agents - Copilot | Titles and working directories of `copilotcli` sessions in read-only queries of `globalStorage\agent-host.db` (`sessions_v2` / `chats_v2`) | Locate `session-state\<sdk>\events.jsonl` through `sdkSessionId`; uses the CLI message filters |
+| VS Code Agents - Claude | As above, for `claude` sessions | Locate `<claude>\projects\*\<sdk>.jsonl` through `sdkSessionId`; retain only real user prompts and assistant text |
+| VS Code Agents - Codex | As above, for `codex` sessions | Use `codex.threadId` in `agentSessionData\<id>\session.db` to locate `rollout-*-<thread>.jsonl[.zst]` under `sessions` or `archived_sessions`; read user and assistant `item_completed` messages |
 
-`workspace.yaml` 中的 `last_client_name: github/cli` 优先识别为 Copilot CLI，包括从 Copilot App 分支后在 CLI 继续的会话，不受原始 `client_name` 或 App 数据库登记影响。没有此标记时，App 登记的会话优先归属 App，其余 `client_name: github/cli` 的会话归属 CLI。归属变化时会迁移标签、阅读位置和仍可读取的正文索引，避免重复显示。单一 workspace 的 App 名称优先于通用标题；没有本地日志但仍有本地目录或共享数据库记录的 App 会话可显示元数据，但排除正文索引与索引目标计数。
+In `workspace.yaml`, `last_client_name: github/cli` takes precedence when identifying Copilot CLI sessions, including sessions branched from Copilot App and continued in the CLI, regardless of the original `client_name` or App database registration. Without this marker, App-registered sessions belong to the App; other sessions with `client_name: github/cli` belong to the CLI. When ownership changes, tabs, reading positions, and still-readable content indexes are migrated to prevent duplicates. For a single workspace, the App name takes precedence over a generic title. App sessions with no local log but with a local directory or shared database record can show metadata, but are excluded from content indexing and index-target counts.
 
-VS Code 重放 `kind=0/1/2` 的快照、赋值和数组追加，仅显示可见 request 的用户文本与助手文字片段，过滤隐藏 request 和工具片段。标题索引不可用时使用快照标题或首条用户内容。同一会话存在多个 transcript 副本时使用最后修改时间最新的一份并显示诊断。VS Code 时间从 request 的 `timestamp` / `responseTimestamp` 提取（毫秒时间戳），不会用标题索引的活动时间冒充首条助手消息时间。
+VS Code replays `kind=0/1/2` snapshots, assignments, and array appends. It shows only user text and assistant text fragments from visible requests, filtering hidden requests and tool fragments. If the title index is unavailable, it uses the snapshot title or first user message. If multiple transcript copies exist for a session, it uses the most recently modified one and shows a diagnostic. VS Code times are taken from request `timestamp` / `responseTimestamp` values (milliseconds); title-index activity time is not used as a substitute for the first assistant message time.
 
-Codex 只列出用户自己的会话：`source` 带 `subagent` 的线程（子 Agent、guardian 审查）不显示，`originator` 为 `vscode_agent_host` 的会话归 VS Code Agents - Codex。分类优先取 Codex 状态库的记录，库中没有该线程时才读取 rollout 首条记录。已归档的会话照常列出。续页拼接规则与 VS Code Agents - Codex 相同。重放压缩或分页的会话时，只解析包含 `item_completed` 或 `session_meta` 的行，其余工具输出与 token 记录不做 JSON 解析。
+Codex lists only the user's own sessions: threads whose `source` contains `subagent` (subagents and guardian reviews) are hidden, and sessions with `originator` set to `vscode_agent_host` belong to VS Code Agents - Codex. Classification uses Codex state-store records first and reads the first rollout record only if the thread is absent from the store. Archived sessions are included. Page concatenation follows the same rules as VS Code Agents - Codex. When replaying compressed or paginated sessions, only lines containing `item_completed` or `session_meta` are parsed; other tool output and token records are not parsed as JSON.
 
-VS Code Agents 只显示在 Agents 窗口中创建的会话（`external=0`、未删除的默认对话）；宿主仅从磁盘发现的会话不重复列出。`workspace.yaml` 属于 `github/cli` 的会话仍归 Copilot CLI。标题取宿主目录的摘要，工作目录优先取转写日志中的路径。转写缺失但有标题的会话显示为不可读，无标题且无转写的空会话不显示。Codex 的 `.jsonl.zst` 归档以快照方式整体解压重放（解压上限 1 GiB）；Codex 的长线程会续写到页文件（`rollout-*-<thread>_<page>.jsonl`）：以文件名时间最新的一页为会话文件，按每页首条记录 `history_base` 的 `thread_id` 与 `end_byte_offset` 逐级回溯，把更早文件截取到该偏移后依次拼接，页内被取代的尾部（如已中止的回合）不会显示；可跨越分叉到父线程。拼接后的会话按快照整体重放。找不到前序文件时只显示已有部分，并给出诊断提示。Claude 子 Agent 的转写（`subagents\`）不并入主对话。
+VS Code Agents shows only sessions created in the Agents window (default conversations with `external=0` that have not been deleted); sessions discovered by the host from disk alone are not listed again. Sessions whose `workspace.yaml` identifies them as `github/cli` still belong to Copilot CLI. Titles come from the host directory summary, and the working directory is taken from the transcript path when available. A session with a title but no transcript is shown as unreadable; an empty session with neither a title nor transcript is hidden. Codex `.jsonl.zst` archives are decompressed and replayed as a whole snapshot (up to 1 GiB). Long Codex threads continue in page files (`rollout-*-<thread>_<page>.jsonl`): the page with the newest filename timestamp is the session file. The app follows each page's first record `history_base` `thread_id` and `end_byte_offset` back through earlier pages, truncates each earlier file at that offset, and concatenates them in order. Superseded tails within a page (such as an aborted turn) are omitted; a page chain can cross a fork to its parent thread. The concatenated session is replayed as a whole snapshot. If a preceding file cannot be found, the available portion is shown with a diagnostic. Claude subagent transcripts (`subagents\`) are not merged into the main conversation.
 
-VS Code 追加 delta 可能改写已有回复，因此显式准备新内容时重放并重建该会话索引，不按 CLI 的纯追加消息处理。损坏的中间 delta 会明确报错，避免把不完整状态当作完整对话；未写完的最后一行不阻塞本轮，使用截止边界前的有效快照并提示下次手动读取重试。数据库均以只读方式打开，不再注册文件监听或替代轮询。
+VS Code appended deltas can rewrite existing replies, so when new content is explicitly prepared, the session is replayed and its index rebuilt instead of being handled as a CLI-style append-only message. A damaged intermediate delta produces an explicit error so incomplete state is not mistaken for a complete conversation. An incomplete final line does not block the current read; the app uses the valid snapshot before the cutoff and prompts you to retry with a manual read later. Databases are opened read-only; the app does not register file watchers or replacement polling.
 
-### 快捷键
+### Keyboard Shortcuts
 
-| 快捷键 | 操作 |
+| Shortcut | Action |
 | --- | --- |
-| Ctrl+Shift+F | 搜索全部会话 |
-| Ctrl+F | 查找当前会话 |
-| Up / Down | 在会话列表中选择行 |
-| Space / Enter | 预览 / 常驻打开选中行 |
-| Ctrl+Tab / Ctrl+Shift+Tab | 切换标签 |
-| Ctrl+W / Ctrl+Shift+T | 关闭 / 恢复最近关闭标签 |
-| Alt+Up / Alt+Down | 阅读区中切换消息 |
-| F3 / Shift+F3 | 下一个 / 上一个查找命中 |
-| F5 | 刷新来源 |
-| Esc | 退出查找、搜索或设置等局部状态 |
+| Ctrl+Shift+F | Search all sessions |
+| Ctrl+F | Find in the current session |
+| Up / Down | Select a row in the session list |
+| Space / Enter | Preview / persistently open the selected row |
+| Ctrl+Tab / Ctrl+Shift+Tab | Switch tabs |
+| Ctrl+W / Ctrl+Shift+T | Close / restore the recently closed tab |
+| Alt+Up / Alt+Down | Switch messages in the reading pane |
+| F3 / Shift+F3 | Next / previous find match |
+| F5 | Refresh sources |
+| Esc | Exit a local state such as find, search, or settings |
 
-### 数据与隐私
+### Data and Privacy
 
-索引、配置和诊断日志位于 `%LOCALAPPDATA%\Lexmechanic\data`（由 Windows 标准应用目录 API 解析）；首次启动时若该目录不存在，会自动迁移旧名称 `%LOCALAPPDATA%\AgentChatReader\data` 中的数据。可设置 `LEXMECHANIC_DATA_DIR` 为独立应用数据目录，例如用于合成数据测试。
+The index, configuration, and diagnostic logs are stored in `%LOCALAPPDATA%\Lexmechanic\data` (resolved through the standard Windows application directory API). On first launch, if that directory does not exist, data is automatically migrated from the old `%LOCALAPPDATA%\AgentChatReader\data` location. Set `LEXMECHANIC_DATA_DIR` to use a separate app data directory, for example, for synthetic-data testing.
 
-SQLite 索引包含会话正文，**不是加密数据库**。请按原始会话数据的敏感程度保护该目录。程序不上传会话，普通诊断不记录正文。清除本地索引不修改 Agent 缓存；原始来源丢失、损坏或不可读会显示通知。
+The SQLite index contains conversation content and **is not encrypted**. Protect this directory according to the sensitivity of the original session data. The app does not upload sessions, and routine diagnostics do not log message content. Clearing the local index does not modify Agent caches; a notification is shown if an original source is missing, damaged, or unreadable.
 
-搜索结果和已打开文档使用该目录下的私有临时 SQLite 快照，不复制整个历史索引，也不将所有正文常驻内存。关闭对应文档、替换搜索或正常退出时释放快照；已有快照不会因 Refresh / Reload 重建活动索引而被改写。
+Search results and open documents use private temporary SQLite snapshots in this directory. They do not copy the entire history index or keep all message content in memory. Snapshots are released when the corresponding document is closed, a search is replaced, or the app exits normally. Existing snapshots are not changed when **Refresh** / **Reload** rebuilds the active index.
 
-切换扫描来源不会自动抹除已有历史缓存。若只希望保留当前配置来源的结果，使用 **Clear local index**；程序会从当前来源重新建立索引。
+Changing scan sources does not automatically erase existing history caches. To keep results only from the currently configured sources, choose **Clear local index**; the app will rebuild the index from the current sources.
 
-导出只包含完整主对话，不只导出当前搜索命中；默认不附带本机完整路径或附件实体。会话尚未完整索引时会明确拒绝导出。索引中的文件身份使用检查点验证，异常时重建；来源被外部程序原地修改而保留大小与修改时间的极端情况，需要清除索引后重新扫描。
+Exports include the complete top-level conversation, not just current search matches; full local paths and attachment data are omitted by default. Export is explicitly refused until a session has been fully indexed. File identity in the index is verified with checkpoints and rebuilt when inconsistent. In the rare case that an external program modifies a source in place while preserving its size and modification time, clear the index and scan again.
 
-## 构建
+## Build
 
-需要 Windows x64、Visual Studio C++ Build Tools / MSVC 与 Windows SDK。仓库的 `rust-toolchain.toml` 固定已验证的 Rust 工具链；不需要修改全局默认工具链。
+Requires Windows x64, Visual Studio C++ Build Tools / MSVC, and the Windows SDK. The repository's `rust-toolchain.toml` pins the verified Rust toolchain; there is no need to change the global default toolchain.
 
 ```powershell
 cargo run -p agent-chat-reader
@@ -83,26 +83,26 @@ cargo clippy --workspace --all-targets -- -D warnings
 .\scripts\package-windows.ps1
 ```
 
-发行输出为 `dist\Lexmechanic\Lexmechanic.exe` 与 `dist\Lexmechanic-windows-x64.zip`，包含依赖许可说明。便携包不提供安装器、自动更新或代码签名。需要支持所选 GPUI Windows GPU 后端的显卡与驱动；启动失败时查看应用数据目录中的 `Lexmechanic.log`。
+Release outputs are `dist\Lexmechanic\Lexmechanic.exe` and `dist\Lexmechanic-windows-x64.zip`, including dependency license notices. The portable package has no installer, automatic updates, or code signing. A graphics card and driver that support the selected GPUI Windows GPU backend are required; if startup fails, check `Lexmechanic.log` in the app data directory.
 
-GPUI Kit 与其匹配的 GPUI snapshot 由版本及 `Cargo.lock` 锁定；不要单独替换其中一份 GPUI 依赖。Windows 目标通过 `.cargo\config.toml` 静态链接 C 运行库，发行包不要求另装 Visual C++ Redistributable。
+GPUI Kit and its matching GPUI snapshot are pinned by version and `Cargo.lock`; do not replace either GPUI dependency independently. The Windows target statically links the C runtime through `.cargo\config.toml`, so the release package does not require a separate Visual C++ Redistributable installation.
 
-## 结构与性能
+## Architecture and Performance
 
-- `crates\core`：Agent 无关的身份和时间模型、同步适配接口、CLI / App / Codex / VS Code / VS Code Agents（Copilot、Claude、Codex）独立适配器、共享 Copilot 事件解析与 Claude / Codex 行式解析、每 Agent 扫描工作线程、SQLite 单写入通道、增量检查点与字面搜索。
-- `crates\app`：原生 GPUI 工作台、表格/标签状态、变高 Notebook、消息分段与导航、独立文档/搜索线程、用户操作驱动的快照、偏好持久化和导出。
-- 摘要扫描优先于历史正文索引；打开文档有独立的读取通道，不能排在全部历史索引之后。
-- UI 只渲染可见行和消息段。超长消息分段显示，避免一个巨型单元阻塞布局；长消息的分段使用纯文本代码视图以保持完整内容，**Copy** 和导出仍覆盖整条消息。
-- 正文/渲染状态有字节预算和实体数量限制，切换标签释放旧渲染状态。SQLite FTS5 trigram 缩小较长查询候选；短词采用可取消的精确扫描。旧请求不能覆盖新选择。
-- 追加解析只消费本次捕获文件长度内的新完整记录；半条 JSON 不会提前越过索引游标，也不会让搜索永久等待。文件截断、替换或检查点不一致在下一次用户操作中重建相应会话；中间坏行保留明确诊断，其他会话继续可用。
-- VS Code 的快照重放在后台按行读取并支持取消，最多保留一个已重放的会话，不将全部历史状态常驻内存；单个 VS Code 会话仍需还原完整状态，内存开销与该会话大小相关。
-- `assets\app\app-icon.ico` 为程序图标（顶部卷轴展开、下端残破泛黄的旧卷轴），由 `crates\app\build.rs` 写入 exe 资源，Windows 标题栏与任务栏亦使用它；含 16–256 px 多尺寸，矢量源为 `assets\app\app-icon.svg`（32 px 及以下使用去掉细节的精简版绘制）。
-- `assets\agents` 中的图标嵌入可执行文件；Copilot App 保持 PNG，VS Code 使用 SVG。Copilot CLI、Codex、VS Code Agents - Copilot 与 VS Code Agents - Codex 各有浅色、深色两份图标，按当前主题选用；VS Code Agents 图标以对应驱动标识为主体，右下角叠加矢量 Sessions 标识，Claude 使用单份图标。发行包不依赖原始图标路径。
-- 可重建索引使用 SQLite WAL / NORMAL：事务中的正文、FTS 与游标保持原子一致，断电时尚未持久化的索引进度允许从原始日志重新生成；不以此降低原始数据或设置文件的持久化要求。
+- `crates\core`: Agent-independent identity and time models, synchronous adapter interfaces, separate adapters for CLI / App / Codex / VS Code / VS Code Agents (Copilot, Claude, Codex), shared Copilot event parsing and line-based Claude / Codex parsing, per-Agent scan workers, a single SQLite writer channel, incremental checkpoints, and literal search.
+- `crates\app`: Native GPUI workspace, table and tab state, variable-height Notebook, message chunking and navigation, separate document and search threads, user-driven snapshots, preference persistence, and export.
+- Summary scanning takes priority over historical content indexing. Opening a document has a separate read channel and does not wait behind the full history index.
+- The UI renders only visible rows and message chunks. Very long messages are chunked so a giant cell cannot block layout; chunks of long messages use a plain-text code view to preserve all content. **Copy** and export still include the whole message.
+- Content and render state have byte budgets and entity-count limits; switching tabs releases old render state. SQLite FTS5 trigram indexes narrow candidates for longer queries; short terms use a cancellable exact scan. Older requests cannot overwrite a newer selection.
+- Incremental parsing consumes only new complete records within the captured file length. A partial JSON record does not advance the index cursor or leave search waiting indefinitely. Truncation, replacement, or checkpoint mismatch rebuilds the affected session on the next user action. Invalid intermediate lines retain explicit diagnostics while other sessions remain available.
+- VS Code snapshots are replayed in the background, line by line, with cancellation support. At most one replayed session is retained, rather than keeping all historical state in memory. A single VS Code session still needs to be reconstructed in full, so memory use depends on its size.
+- `assets\app\app-icon.ico` is the app icon (an unfurled old scroll at the top and a damaged, yellowed scroll end below). `crates\app\build.rs` embeds it as an exe resource; it is also used in the Windows title bar and taskbar. It includes multiple sizes from 16–256 px. The vector source is `assets\app\app-icon.svg` (sizes of 32 px and below use a simplified drawing without fine details).
+- Icons in `assets\agents` are embedded in the executable; Copilot App keeps PNG and VS Code uses SVG. Copilot CLI, Codex, VS Code Agents - Copilot, and VS Code Agents - Codex each have light and dark icons selected according to the current theme. VS Code Agents icons center on the corresponding driver mark with a vector Sessions mark overlaid in the lower-right. Claude uses one icon. The release package does not depend on the original icon paths.
+- Rebuildable indexes use SQLite WAL / NORMAL: content, FTS, and cursor updates remain atomic within a transaction. After a power loss, unpersisted index progress can be regenerated from the original logs; this does not reduce persistence requirements for original data or settings files.
 
-### 合成数据验证
+### Synthetic Data Validation
 
-不要把真实私有会话加入测试夹具。以下命令要求使用不存在的新输出目录，生成器不会覆盖既有来源：
+Do not add real private sessions to test fixtures. The commands below require a new output directory that does not already exist; the generator will not overwrite existing sources:
 
 ```powershell
 cargo run -p agent-chat-reader-core --release --example fixtures -- generate target\synthetic 1000 100 4096
@@ -113,18 +113,18 @@ cargo run -p agent-chat-reader-core --release --example fixtures -- scan target\
     -DataDirectory target\synthetic-app
 ```
 
-生成器刻意使文件修改时间与消息时间相反，验证扫描优先级不会被展示排序替代。还可将数量改为 `10000 100 4096`，验证百万消息场景。
+The generator deliberately makes file modification times run opposite to message times to verify that display sorting does not replace scan priority. You can also change the counts to `10000 100 4096` to validate a million-message scenario.
 
-以下为早期核心扫描 / 分页查询的历史基线，不包含本轮新增的来源核对、结果快照生成或 GPUI 帧耗时，不代表当前全局搜索端到端延迟。
+The following are historical baseline measurements for early core scanning / paginated queries. They do not include the source checks, result snapshot generation, or GPUI frame time added later, and do not represent current end-to-end global search latency.
 
-百万消息实测（10,000 会话、1,000,000 条主对话、约 8 GiB 原始事件）：无应用索引时最近 50 个摘要约 0.56 秒可用，系统文件缓存可能已预热。缓存核对一轮约 4.55 秒，首批摘要约 1.12 秒可用。索引进程在构建中一次采样的私有内存约 21 MiB，不包括 GPUI 窗口或 GPU 资源。
+Million-message measurement (10,000 sessions, 1,000,000 top-level messages, about 8 GiB of raw events): without an app index, the latest 50 summaries were available in about 0.56 seconds; the system file cache may already have been warm. One cache-validation pass took about 4.55 seconds, with the first batch of summaries available in about 1.12 seconds. A sample of the indexing process during the build used about 21 MiB of private memory, excluding the GPUI window and GPU resources.
 
-对同一百万消息索引连续测量 30 次，静态运行库构建中，稀有长查询首批 p95 约 1.7 毫秒，中文二字与三字查询首批 p95 分别约 8.6 与 20 毫秒。这些是本机合成数据观测，**不是跨硬件保证**。可用 `fixtures recent SOURCE NEW_DATABASE` 和 `fixtures search DATABASE` 重现相应测量。
+Thirty consecutive measurements against the same million-message index in a static-runtime build gave a first-batch p95 of about 1.7 ms for a rare long query and about 8.6 ms and 20 ms for two- and three-character CJK queries, respectively. These results come from synthetic data on this machine and **are not guarantees across hardware**. Reproduce the measurements with `fixtures recent SOURCE NEW_DATABASE` and `fixtures search DATABASE`.
 
-补充的单个约 269 MiB 日志包含 128 条各约 1 MiB 的主对话消息，完整索引一轮约 13 秒。大正文搜索按消息数及 2 MiB 字节预算共同分批，实测首批约 29–40 毫秒返回两条命中，后续命中继续返回，而不是先等待收集满 128 条。
+An additional log of about 269 MiB contained 128 top-level messages of about 1 MiB each; one full indexing pass took about 13 seconds. Large-content search batches by both message count and a 2 MiB byte budget. In measurements, the first two matches returned in about 29–40 ms, with later matches returned afterward instead of waiting to collect all 128 messages first.
 
-性能调整包括：较新会话优先使用有界索引突发，巨型历史日志仍会让出执行机会；稀有查询走 trigram 候选，常见查询按日期索引推进；短词和后续页使用游标，不从头扫描并跳过全部旧页。帧耗时、不同 DPI 与超长内容的原生交互仍应单独验收，不能用搜索时间替代 UI 流畅度。
+Performance work includes bounded indexing bursts for newer sessions while still yielding to other work during very large historical logs; trigram candidates for rare queries and date-index iteration for common queries; and cursors for short terms and later pages instead of rescanning from the start and skipping all earlier pages. Frame time, different DPI settings, and native interaction with very long content still need separate evaluation; search time is not a measure of UI responsiveness.
 
-## 当前边界
+## Current Limitations
 
-当前支持 Copilot CLI、Copilot App、Codex、VS Code Copilot Chat 以及 VS Code Agents 的 Copilot / Claude / Codex 会话，平台验收目标仍为 Windows x64。不提供其他 Agent 实现、工具时间线、子 Agent 树、自动摘要、语义搜索、编辑/继续对话或云同步。附件保持元数据视图；远程图片保持阻止状态。跨分段的鼠标拖选不合并为一次全消息选择，需要使用消息级 Copy；任意超长 Markdown 的分段优先保证原文完整，而非跨段格式连续。
+Currently supported sources are Copilot CLI, Copilot App, Codex, VS Code Copilot Chat, and Copilot / Claude / Codex sessions from VS Code Agents. The platform target remains Windows x64. Other Agent implementations, tool timelines, subagent trees, automatic summaries, semantic search, editing / continuing conversations, and cloud sync are not provided. Attachments remain metadata-only, and remote images remain blocked. Mouse selection across chunks is not combined into a whole-message selection; use the message-level **Copy** action. For arbitrarily long Markdown, chunking prioritizes preserving the complete source over formatting continuity across chunks.

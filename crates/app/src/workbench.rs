@@ -1679,12 +1679,12 @@ impl Workbench {
             return v_flex()
                 .id("unreadable-session")
                 .role(gpui_kit::Role::Group)
-                .aria_label("无法读取 session 内容")
+                .aria_label("Unable to read session content")
                 .aria_description(reason.clone())
                 .size_full()
                 .p_8()
                 .gap_4()
-                .child(div().text_xl().child("无法读取 session 内容"))
+                .child(div().text_xl().child("Unable to read session content"))
                 .child(
                     div()
                         .text_sm()
@@ -1692,7 +1692,7 @@ impl Workbench {
                         .child(reason.clone()),
                 )
                 .child(div().text_sm().child(
-                    "会话元数据仍保留在列表中。可手动 Reload 重试，或 Refresh 更新会话列表。",
+                    "Session metadata is still available in the list. Select Reload to retry, or Refresh to update the session list.",
                 ))
                 .child(
                     Button::new("retry-unreadable")

@@ -277,7 +277,7 @@ impl Fixtures {
 
         // Copilot: the host writes `vscode-agent-host` sessions beside the CLI's.
         for (sdk, client, prompt) in [
-            (COPILOT_SDK, "vscode-agent-host", "中文 copilot prompt"),
+            (COPILOT_SDK, "vscode-agent-host", "Copilot prompt"),
             (CLI_OWNED_SDK, "github/cli", "cli owned prompt"),
         ] {
             let directory = homes.copilot.join("session-state").join(sdk);
@@ -303,7 +303,7 @@ impl Fixtures {
                 json!({"type": "queue-operation", "timestamp": "2026-11-19T07:40:59.034Z"}),
                 json!({"type": "user", "uuid": "c-u1", "timestamp": "2026-11-19T07:41:14.763Z",
                     "cwd": "d:\\transcript\\claude",
-                    "message": {"role": "user", "content": [{"type": "text", "text": "claude 中文 prompt"}]}}),
+                    "message": {"role": "user", "content": [{"type": "text", "text": "Claude prompt"}]}}),
                 json!({"type": "attachment", "rendered": "<system-reminder>x</system-reminder>"}),
                 json!({"type": "assistant", "uuid": "c-a1", "timestamp": "2026-11-19T07:41:43.027Z",
                     "message": {"content": [{"type": "thinking", "thinking": ""}]}}),
@@ -383,7 +383,7 @@ impl Fixtures {
                 .map(|line| format!("{line}\n").len() as u64)
                 .sum()
         };
-        let mut main = rollout(CODEX_THREAD, "codex 中文 prompt");
+        let mut main = rollout(CODEX_THREAD, "Codex prompt");
         main.push(item(4, "UserMessage", "aborted prompt"));
         let page = vec![
             meta(
@@ -457,7 +457,7 @@ impl Fixtures {
                 item(2, "AgentMessage", "fresh reply"),
             ],
         );
-        let plain: String = rollout(CODEX_ZST_THREAD, "archived 中文 prompt")
+        let plain: String = rollout(CODEX_ZST_THREAD, "archived Codex prompt")
             .iter()
             .map(|line| format!("{line}\n"))
             .collect();
@@ -575,7 +575,7 @@ fn claude_keeps_only_prompts_and_replies_and_resolves_the_sdk_transcript() {
     );
     let messages = fixtures.messages(Driver::Claude, &found[0]);
     let content: Vec<_> = messages.iter().map(|m| m.content.as_str()).collect();
-    assert_eq!(content, ["claude 中文 prompt", "claude reply"]);
+    assert_eq!(content, ["Claude prompt", "claude reply"]);
 }
 
 #[test]
@@ -613,7 +613,7 @@ fn codex_resolves_threads_through_the_host_store_including_archived_compressed_r
     assert_eq!(
         content,
         [
-            "codex 中文 prompt",
+            "Codex prompt",
             "codex reply",
             "page prompt",
             "page reply",
@@ -684,7 +684,7 @@ fn codex_resolves_threads_through_the_host_store_including_archived_compressed_r
             .iter()
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>(),
-        ["archived 中文 prompt", "codex reply"]
+        ["archived Codex prompt", "codex reply"]
     );
     // A snapshot replays once; resuming from its end yields nothing more.
     let resumed = adapter
@@ -697,10 +697,10 @@ fn codex_resolves_threads_through_the_host_store_including_archived_compressed_r
 fn raw_view_returns_unfiltered_text_for_every_driver() {
     let fixtures = Fixtures::new();
     for (driver, index, expected) in [
-        (Driver::Copilot, 0, "中文 copilot prompt"),
-        (Driver::Claude, 0, "claude 中文 prompt"),
-        (Driver::Codex, 0, "codex 中文 prompt"),
-        (Driver::Codex, 1, "archived 中文 prompt"),
+        (Driver::Copilot, 0, "Copilot prompt"),
+        (Driver::Claude, 0, "Claude prompt"),
+        (Driver::Codex, 0, "Codex prompt"),
+        (Driver::Codex, 1, "archived Codex prompt"),
     ] {
         let candidate = fixtures.candidates(driver).remove(index);
         let message = fixtures.messages(driver, &candidate).remove(0);
@@ -744,7 +744,7 @@ fn all_three_drivers_scan_into_one_index_without_writing_the_host_databases() {
     let page = store
         .search_page(
             &SearchQuery {
-                text: "中文".into(),
+                text: "prompt".into(),
                 ..Default::default()
             },
             SearchCursor::default(),

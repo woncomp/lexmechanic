@@ -67,7 +67,7 @@ fn main() -> Result<()> {
                         .context("Invalid generated timestamp")?
                         .to_rfc3339();
                     let body = format!(
-                        "# Message {message}\n\n中文搜索测试 literal NEEDLE-{session}-{message} 100% a_b\n\n{}",
+                        "# Message {message}\n\nChinese search test literal NEEDLE-{session}-{message} 100% a_b\n\n{}",
                         "A synthetic conversation. ".repeat(body_bytes / 26 + 1)
                     );
                     bytes += body.len();
@@ -133,7 +133,7 @@ fn main() -> Result<()> {
             }
             println!("Full scan/index: {:?}; errors: {errors}", start.elapsed());
             let store = Store::open(&database)?;
-            for text in ["NEEDLE-123-45", "中文", "文搜索"] {
+            for text in ["NEEDLE-123-45", "Chinese", "search test"] {
                 let start = Instant::now();
                 let page = store.search_page(
                     &SearchQuery {
@@ -181,7 +181,7 @@ fn main() -> Result<()> {
         Some("search") => {
             let database = PathBuf::from(args.get(1).context("Missing database path")?);
             let store = Store::open(&database)?;
-            for text in ["NEEDLE-123-45", "中文", "文搜索"] {
+            for text in ["NEEDLE-123-45", "Chinese", "search test"] {
                 let mut samples = Vec::new();
                 for _ in 0..30 {
                     let start = Instant::now();

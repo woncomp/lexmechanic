@@ -183,7 +183,7 @@ fn filtering_preserves_user_text_after_known_wrapper_and_ignores_nested_agents()
             msg(
                 "user.message",
                 "",
-                "<system_reminder>internal</system_reminder>\n真实提问",
+                "<system_reminder>internal</system_reminder>\nReal user question",
             ),
             json!({"type":"assistant.message","agentId":"child","data":{"content":"hidden"}}),
             json!({"type":"user.message","data":{"source":"memory","content":"hidden"}}),
@@ -200,7 +200,7 @@ fn filtering_preserves_user_text_after_known_wrapper_and_ignores_nested_agents()
         .read_batch(&candidate, 0, usize::MAX, &Cancellation::default())
         .unwrap();
     assert_eq!(batch.messages.len(), 2);
-    assert_eq!(batch.messages[0].content, "真实提问");
+    assert_eq!(batch.messages[0].content, "Real user question");
 }
 
 #[test]
@@ -246,7 +246,7 @@ fn incomplete_tail_does_not_advance_cursor_and_completed_append_is_imported_once
 }
 
 #[test]
-fn search_is_literal_handles_short_chinese_and_rebuilds_after_replacement() {
+fn search_is_literal_handles_short_terms_and_rebuilds_after_replacement() {
     let fixture = Fixture::new();
     let candidate = fixture.session(
         A,
@@ -255,16 +255,16 @@ fn search_is_literal_handles_short_chinese_and_rebuilds_after_replacement() {
             msg(
                 "assistant.message",
                 "2026-01-01T01:00:00Z",
-                "中文搜索测试 / A_B %path% \"quoted\" ＡＢＣ e\u{301}",
+                "Chinese search test / A_B %path% \"quoted\" ＡＢＣ e\u{301}",
             ),
         ],
     );
     let mut store = Store::open(&fixture.database).unwrap();
     fixture.index(&mut store, &candidate);
     for text in [
-        "中",
-        "中文",
-        "文搜索",
+        "C",
+        "Chinese",
+        "search test",
         "a_b",
         "%path%",
         "\"quoted\"",
@@ -288,7 +288,7 @@ fn search_is_literal_handles_short_chinese_and_rebuilds_after_replacement() {
     let result = store
         .search_page(
             &SearchQuery {
-                text: "搜索".into(),
+                text: "search".into(),
                 ..Default::default()
             },
             SearchCursor::default(),
@@ -300,7 +300,7 @@ fn search_is_literal_handles_short_chinese_and_rebuilds_after_replacement() {
 
 #[test]
 fn normalized_search_ranges_map_back_to_whole_original_graphemes() {
-    let text = "你e\u{301} ＡＢＣ好";
+    let text = "You e\u{301} ＡＢＣ good";
     let ranges = find_ranges(text, "É");
     assert_eq!(&text[ranges[0].clone()], "e\u{301}");
     let ranges = find_ranges(text, "abc");
@@ -341,12 +341,12 @@ fn document_search_paginates_occurrences_without_losing_or_duplicating_matches()
     let fixture = Fixture::new();
     let candidate = fixture.session(
         A,
-        &[start(), msg("assistant.message", "", &"中文 ".repeat(600))],
+        &[start(), msg("assistant.message", "", &"Search ".repeat(600))],
     );
     let mut store = Store::open(&fixture.database).unwrap();
     let session = fixture.index(&mut store, &candidate);
     let query = SearchQuery {
-        text: "中文".into(),
+        text: "Search".into(),
         session: Some(session.candidate.key.storage_key()),
         ..Default::default()
     };

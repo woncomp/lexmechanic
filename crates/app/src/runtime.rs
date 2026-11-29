@@ -1125,7 +1125,7 @@ fn spawn_reader(
                                     &sender,
                                     Event::SearchFailed {
                                         generation,
-                                        message: "无法读取 session 内容".into(),
+                                        message: "Unable to read session content".into(),
                                     },
                                     &stop,
                                 ),
@@ -1246,7 +1246,7 @@ fn export_document(store: &Store, key: &str, path: &Path) -> Result<()> {
         .context("Session is no longer indexed")?;
     anyhow::ensure!(
         session.available && session.indexed,
-        "无法读取 session 内容"
+        "Unable to read session content"
     );
     let mut temporary =
         tempfile::NamedTempFile::new_in(path.parent().context("Export path has no parent")?)?;

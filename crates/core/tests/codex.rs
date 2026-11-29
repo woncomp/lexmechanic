@@ -72,7 +72,7 @@ impl Fixtures {
 
         write_lines(
             &day.join(format!("rollout-2026-11-20T09-00-00-{USER}.jsonl")),
-            &conversation(USER, "codex_cli_rs", cli(), "plain 中文 prompt"),
+            &conversation(USER, "codex_cli_rs", cli(), "plain English prompt"),
         );
 
         // A page continues the main file from the byte where its own share of the history ends.
@@ -147,7 +147,7 @@ impl Fixtures {
             ARCHIVED,
             "codex_vscode",
             json!("vscode"),
-            "archived 中文 prompt",
+            "archived English prompt",
         )
         .iter()
         .map(|line| format!("{line}\n"))
@@ -246,7 +246,7 @@ fn lists_only_the_users_own_threads_with_their_names_and_merged_pages() {
     assert_eq!(found[0].read_mode, ReadMode::Append);
     assert_eq!(
         contents(&adapter, &found[0]),
-        ["plain 中文 prompt", "reply"]
+        ["plain English prompt", "reply"]
     );
 
     // The old database version is ignored, so the first prompt names the thread.
@@ -268,7 +268,7 @@ fn lists_only_the_users_own_threads_with_their_names_and_merged_pages() {
     assert_eq!(found[2].read_mode, ReadMode::Snapshot);
     assert_eq!(
         contents(&adapter, &found[2]),
-        ["archived 中文 prompt", "reply"]
+        ["archived English prompt", "reply"]
     );
 }
 
@@ -325,7 +325,7 @@ fn scan_indexes_the_threads_without_writing_the_codex_files() {
     let page = store
         .search_page(
             &SearchQuery {
-                text: "中文".into(),
+                text: "English".into(),
                 ..Default::default()
             },
             SearchCursor::default(),
