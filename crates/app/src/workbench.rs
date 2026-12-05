@@ -10,13 +10,14 @@ use gpui_kit::{
     assets::IconName as AssetIconName,
     base::SelectableText,
     component::{
+        ElementExt,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
+        kbd::Kbd,
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
         resizable::{ResizableState, h_resizable, resizable_panel},
         scroll::ScrollableElement,
         switch::Switch,
-        tab::{Tab, TabBar},
         table::{DataTable, TableEvent, TableState},
         text::{RangeHighlight, TextView, TextViewState},
         *,
@@ -30,8 +31,10 @@ use lexmechanic_core::{
     search::{HitKind, SearchCursor, SearchHit, SearchQuery},
 };
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -75,6 +78,13 @@ actions!(
 
 const TAB_HEIGHT: Pixels = px(32.);
 
+// Shared with the region tab tooltips so the hints cannot drift from the bindings.
+const SESSIONS_HOTKEY: &str = "ctrl-shift-s";
+const BOOKMARKS_HOTKEY: &str = "ctrl-shift-b";
+const SEARCH_HOTKEY: &str = "ctrl-shift-f";
+/// How long the launch hotkey reminders stay on screen.
+const HINT_DURATION: Duration = Duration::from_secs(6);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SidebarRegion {
     Sessions,
@@ -83,20 +93,30 @@ enum SidebarRegion {
 }
 
 impl SidebarRegion {
+    const ALL: [SidebarRegion; 3] = [Self::Sessions, Self::Bookmarks, Self::Search];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Sessions => "Sessions",
+            Self::Bookmarks => "Bookmarks",
+            Self::Search => "Search",
+        }
+    }
+
+    /// The hotkey that opens this region, shared with the key bindings.
+    const fn hotkey(self) -> &'static str {
+        match self {
+            Self::Sessions => SESSIONS_HOTKEY,
+            Self::Bookmarks => BOOKMARKS_HOTKEY,
+            Self::Search => SEARCH_HOTKEY,
+        }
+    }
+
     const fn tab_index(self) -> usize {
         match self {
             Self::Sessions => 0,
             Self::Bookmarks => 1,
             Self::Search => 2,
-        }
-    }
-
-    const fn from_tab_index(index: usize) -> Option<Self> {
-        match index {
-            0 => Some(Self::Sessions),
-            1 => Some(Self::Bookmarks),
-            2 => Some(Self::Search),
-            _ => None,
         }
     }
 }
@@ -106,16 +126,8 @@ mod sidebar_region_tests {
     use super::SidebarRegion;
 
     #[test]
-    fn sidebar_region_tab_indices_round_trip() {
-        for (index, region) in [
-            (0, SidebarRegion::Sessions),
-            (1, SidebarRegion::Bookmarks),
-            (2, SidebarRegion::Search),
-        ] {
-            assert_eq!(region.tab_index(), index);
-            assert_eq!(SidebarRegion::from_tab_index(index), Some(region));
-        }
-        assert_eq!(SidebarRegion::from_tab_index(3), None);
+    fn sidebar_region_tab_indices() {
+        assert_eq!(SidebarRegion::ALL.map(|region| region.tab_index()), [0, 1, 2]);
     }
 }
 
@@ -219,6 +231,12 @@ pub struct Workbench {
     /// Whether the current hits belong to global search rather than local document find.
     search_mode: bool,
     sidebar_region: SidebarRegion,
+    /// Which region tab the pointer is over, for its hotkey tooltip.
+    hovered_region: Option<SidebarRegion>,
+    /// Live bounds of the region switcher's row and tabs, recorded on prepaint,
+    /// for anchoring the hotkey tooltips directly below each tab.
+    tab_bar_row_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    region_tab_bounds: Rc<RefCell<[Option<Bounds<Pixels>>; 3]>>,
     bookmark_rows: Vec<BookmarkRow>,
     collapsed_bookmark_groups: HashSet<String>,
     bookmark_jump_pending: Option<(String, String)>,
@@ -235,6 +253,8 @@ pub struct Workbench {
     finished: HashSet<String>,
     reclassified: HashSet<String>,
     save_due: Option<Instant>,
+    /// While set, the launch hotkey reminders are shown; cleared on timeout or use.
+    hint_due: Option<Instant>,
     restore_pending: Option<String>,
     jump_pending: Option<(i64, usize, usize)>,
     settings_path: PathBuf,
@@ -248,7 +268,7 @@ pub struct Workbench {
 impl Workbench {
     pub fn new(directory: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search titles and messages  ·  Ctrl+Shift+F")
+            InputState::new(window, cx).placeholder("Search titles and messages")
         });
         let filter_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Filter workspace or session name"));
@@ -394,9 +414,9 @@ impl Workbench {
             },
         ));
         cx.bind_keys([
-            KeyBinding::new("ctrl-shift-f", FindAll, Some("Lexmechanic")),
-            KeyBinding::new("ctrl-shift-s", ShowSessions, Some("Lexmechanic")),
-            KeyBinding::new("ctrl-shift-b", ShowBookmarks, Some("Lexmechanic")),
+            KeyBinding::new(SEARCH_HOTKEY, FindAll, Some("Lexmechanic")),
+            KeyBinding::new(SESSIONS_HOTKEY, ShowSessions, Some("Lexmechanic")),
+            KeyBinding::new(BOOKMARKS_HOTKEY, ShowBookmarks, Some("Lexmechanic")),
             KeyBinding::new("ctrl-f", FindDocument, Some("Lexmechanic")),
             KeyBinding::new("ctrl-w", CloseTab, Some("Lexmechanic")),
             KeyBinding::new("ctrl-shift-t", ReopenTab, Some("Lexmechanic")),
@@ -458,6 +478,9 @@ impl Workbench {
             collapsed_groups: HashSet::new(),
             search_mode: false,
             sidebar_region: SidebarRegion::Sessions,
+            hovered_region: None,
+            tab_bar_row_bounds: Rc::new(RefCell::new(None)),
+            region_tab_bounds: Rc::new(RefCell::new([None; 3])),
             bookmark_rows: Vec::new(),
             collapsed_bookmark_groups: HashSet::new(),
             bookmark_jump_pending: None,
@@ -475,6 +498,7 @@ impl Workbench {
             finished: HashSet::new(),
             reclassified: HashSet::new(),
             save_due: None,
+            hint_due: Some(Instant::now() + HINT_DURATION),
             restore_pending: None,
             jump_pending: None,
             settings_path,
@@ -917,6 +941,10 @@ impl Workbench {
             self.begin_search(cx);
             notify = true;
         }
+        if self.hint_due.is_some_and(|due| Instant::now() >= due) {
+            self.hint_due = None;
+            notify = true;
+        }
         if self.save_due.is_some_and(|due| Instant::now() >= due) {
             self.save_due = None;
             self.save_position();
@@ -1197,6 +1225,8 @@ impl Workbench {
     }
 
     fn show_region(&mut self, region: SidebarRegion, window: &mut Window, cx: &mut Context<Self>) {
+        // Using the region controls (tabs or hotkeys) retires the launch reminders at once.
+        self.hint_due = None;
         self.sidebar_region = region;
         // Focus after the destination has been mounted, including on its first appearance.
         cx.on_next_frame(window, move |this, window, cx| match region {
@@ -1215,6 +1245,111 @@ impl Workbench {
             }
         });
         cx.notify();
+    }
+
+    /// Hotkey tooltips for the region tabs, each hanging directly below its
+    /// own tab. A tab shows its tooltip while hovered; Bookmarks and Search
+    /// also show theirs briefly after launch.
+    fn render_region_hints(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let launch = self.hint_due.is_some();
+        let row = self.tab_bar_row_bounds.borrow().as_ref().copied();
+        let Some(row) = row else {
+            return Vec::new();
+        };
+        let tabs = *self.region_tab_bounds.borrow();
+        SidebarRegion::ALL
+            .into_iter()
+            .filter(|region| {
+                self.hovered_region == Some(*region)
+                    || (launch
+                        && matches!(*region, SidebarRegion::Bookmarks | SidebarRegion::Search))
+            })
+            .filter_map(|region| {
+                let tab = tabs[region.tab_index()]?;
+                // An invisible container over the tab centers the tooltip under it.
+                Some(
+                    div()
+                        .absolute()
+                        .top(TAB_HEIGHT + px(4.))
+                        .left(tab.origin.x - row.origin.x)
+                        .w(tab.size.width)
+                        .flex()
+                        .justify_center()
+                        .child(hotkey_hint(region.hotkey(), cx))
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+
+    /// One segmented region tab, mirroring the library's segmented `TabBar`
+    /// look, with its bounds recorded on prepaint to anchor the hotkey tooltip.
+    fn render_region_tab(
+        &self,
+        region: SidebarRegion,
+        view: EntityId,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let index = region.tab_index();
+        let selected = self.sidebar_region == region;
+        let tab_bounds = self.region_tab_bounds.clone();
+        let inner_radius = (cx.theme().radius_lg - px(2.)).max(px(0.));
+        div()
+            .id(("region-tab", index))
+            .h_full()
+            .relative()
+            .flex()
+            .items_center()
+            .text_color(if selected {
+                cx.theme().tab_active_foreground
+            } else {
+                cx.theme().tab_foreground
+            })
+            .when(!selected, |this| {
+                this.hover(|this| this.text_color(cx.theme().tab_active_foreground))
+            })
+            .on_prepaint(move |bounds, window, _| {
+                let changed = {
+                    let mut slots = tab_bounds.borrow_mut();
+                    let changed = slots[index].is_none_or(|previous| previous != bounds);
+                    slots[index] = Some(bounds);
+                    changed
+                };
+                if changed {
+                    // The hotkey tooltip places itself from these bounds; lay
+                    // out again once they are known or change.
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            })
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = if *hovered {
+                    Some(region)
+                } else if this.hovered_region == Some(region) {
+                    None
+                } else {
+                    this.hovered_region
+                };
+                if next != this.hovered_region {
+                    this.hovered_region = next;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.show_region(region, window, cx);
+            }))
+            .child(
+                div()
+                    .h(px(24.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .rounded(inner_radius)
+                    .when(selected, |this| {
+                        this.bg(cx.theme().tokens.background).shadow_xs()
+                    })
+                    .child(region.label()),
+            )
     }
 
     fn change_font(&mut self, delta: f32, cx: &mut Context<Self>) {
@@ -2768,6 +2903,29 @@ fn active_tab_index(tabs: &Tabs) -> Option<usize> {
         .position(|tab| tabs.active.as_ref() == Some(&tab.key))
 }
 
+/// One hotkey tooltip: the keybinding alone, styled like the app's tooltips.
+fn hotkey_hint(keystroke: &'static str, cx: &App) -> Div {
+    div()
+        .py_0p5()
+        .px_2()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().tokens.popover)
+        .text_color(cx.theme().popover_foreground)
+        .text_sm()
+        .shadow_md()
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(
+                    Kbd::new(Keystroke::parse(keystroke).expect("valid keystroke"))
+                        .appearance(false),
+                ),
+        )
+}
+
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.focus_document {
@@ -2781,6 +2939,7 @@ impl Render for Workbench {
                 self.tab_scroll.scroll_to_item(index);
             }
         }
+        let view = window.current_view();
         let tab_strip = self.render_tab_strip(cx);
         let doc = self.render_document(cx);
         let sidebar = match self.sidebar_region {
@@ -3088,6 +3247,7 @@ impl Render for Workbench {
                 ) {
                     this.sidebar_region = SidebarRegion::Sessions;
                 }
+                this.hint_due = None;
                 this.doc_focus.focus(window, cx);
                 cx.notify();
             }))
@@ -3121,6 +3281,7 @@ impl Render for Workbench {
                                     v_flex()
                                         .size_full()
                                         .min_h_0()
+                                        .relative()
                                         .child(
                                             h_flex()
                                                 .px_3()
@@ -3129,6 +3290,30 @@ impl Render for Workbench {
                                                 .bg(cx.theme().background)
                                                 .border_b_1()
                                                 .border_color(cx.theme().border)
+                                                .on_prepaint({
+                                                    let row_bounds =
+                                                        self.tab_bar_row_bounds.clone();
+                                                    move |bounds, window, _| {
+                                                        let changed = {
+                                                            let mut slot =
+                                                                row_bounds.borrow_mut();
+                                                            let changed = slot
+                                                                .is_none_or(|previous| {
+                                                                    previous != bounds
+                                                                });
+                                                            *slot = Some(bounds);
+                                                            changed
+                                                        };
+                                                        if changed {
+                                                            // The hotkey tooltips hang off this
+                                                            // row's bounds; lay out again once
+                                                            // they are known or change.
+                                                            window.on_next_frame(move |_, cx| {
+                                                                cx.notify(view)
+                                                            });
+                                                        }
+                                                    }
+                                                })
                                                 .child(
                                                     Button::new("refresh")
                                                         .icon(IconName::RefreshCw)
@@ -3160,33 +3345,18 @@ impl Render for Workbench {
                                                         })),
                                                 )
                                                 .child(div().flex_1().min_w_0())
-                                                .child(
-                                                    TabBar::new("sidebar-regions")
-                                                        .segmented()
-                                                        .flex_shrink_0()
-                                                        .bg(cx.theme().transparent)
-                                                        .selected_index(
-                                                            self.sidebar_region.tab_index(),
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            |this, index: &usize, window, cx| {
-                                                                if let Some(region) =
-                                                                    SidebarRegion::from_tab_index(
-                                                                        *index,
-                                                                    )
-                                                                {
-                                                                    this.show_region(
-                                                                        region, window, cx,
-                                                                    );
-                                                                }
-                                                            },
-                                                        ))
-                                                        .child(Tab::new().label("Sessions"))
-                                                        .child(Tab::new().label("Bookmarks"))
-                                                        .child(Tab::new().label("Search")),
-                                                ),
+                                                .children(SidebarRegion::ALL.map(|region| {
+                                                    self.render_region_tab(region, view, cx)
+                                                })),
                                         )
-                                        .child(div().flex_1().min_h_0().child(sidebar)),
+                                        .child(div().flex_1().min_h_0().child(sidebar))
+                                        // Last child, so the hotkey tooltips paint over the
+                                        // panel below.
+                                        .when(
+                                            self.hovered_region.is_some()
+                                                || self.hint_due.is_some(),
+                                            |this| this.children(self.render_region_hints(cx)),
+                                        ),
                                 ),
                         )
                         .child(
