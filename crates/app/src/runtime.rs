@@ -1561,7 +1561,10 @@ mod tests {
                 if *actual == generation)
         });
         let Event::Document { messages, .. } = event else {
-            panic!("Document failed to open")
+            let Event::DocumentFailed { message, .. } = event else {
+                unreachable!()
+            };
+            panic!("Document failed to open: {message}")
         };
         messages
     }

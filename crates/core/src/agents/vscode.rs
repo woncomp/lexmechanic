@@ -298,6 +298,7 @@ impl AgentAdapter for VsCode {
             available: true,
             content_error: None,
             assistant_messages: 0,
+            usage: None,
         })
     }
 
@@ -445,6 +446,27 @@ fn messages(state: &Value, cancel: &Cancellation) -> Result<Vec<Message>> {
                 name: model.to_owned(),
                 effort: None,
             });
+        // Request results record the thinking tokens of each tool-call round when the
+        // writer kept them; nothing else about the request's consumption is on disk.
+        let usage = request
+            .pointer("/result/metadata/toolCallRounds")
+            .and_then(Value::as_array)
+            .and_then(|rounds| {
+                let mut total = 0_u64;
+                let mut any = false;
+                for round in rounds {
+                    if let Some(tokens) =
+                        round.pointer("/thinking/tokens").and_then(Value::as_u64)
+                    {
+                        any = true;
+                        total = total.saturating_add(tokens);
+                    }
+                }
+                any.then(|| MessageUsage {
+                    output_reasoning: Some(total),
+                    ..Default::default()
+                })
+            });
         for (role, content, field) in [
             (Role::User, user, "timestamp"),
             (Role::Assistant, response, "responseTimestamp"),
@@ -456,6 +478,7 @@ fn messages(state: &Value, cancel: &Cancellation) -> Result<Vec<Message>> {
                 .checked_mul(2)
                 .context("Too many VS Code requests")?
                 + u64::from(role == Role::Assistant);
+            let assistant = role == Role::Assistant;
             messages.push(Message {
                 id: format!("{native}:{}", role.label()),
                 role,
@@ -464,7 +487,8 @@ fn messages(state: &Value, cancel: &Cancellation) -> Result<Vec<Message>> {
                 attachments: Vec::new(),
                 offset,
                 end: offset + 1,
-                model: if role == Role::Assistant { model.clone() } else { None },
+                model: if assistant { model.clone() } else { None },
+                usage: if assistant { usage.clone() } else { None },
             });
         }
     }
@@ -673,5 +697,28 @@ mod tests {
         .unwrap();
         let found = messages(&state, &Cancellation::default()).unwrap();
         assert_eq!(found[1].model, None);
+
+        // Tool-call rounds record their thinking tokens when the writer kept a result;
+        // their sum is the only consumption figure the transcript carries.
+        let state: Value = serde_json::from_str(
+            r#"{"requests":[
+                {"requestId":"r3","message":{"text":"a"},"response":[{"value":"b"}],
+                 "timestamp":1,"responseTimestamp":2,
+                 "result":{"metadata":{"toolCallRounds":[
+                    {"thinking":{"tokens":70}},
+                    {"thinking":{"tokens":227}},
+                    {"thinking":{"tokens":0}}]}}}
+            ]}"#,
+        )
+        .unwrap();
+        let found = messages(&state, &Cancellation::default()).unwrap();
+        assert_eq!(
+            found[1].usage,
+            Some(MessageUsage {
+                output_reasoning: Some(297),
+                ..Default::default()
+            })
+        );
+        assert_eq!(found[0].usage, None);
     }
 }

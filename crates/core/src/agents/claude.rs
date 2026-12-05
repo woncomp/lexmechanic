@@ -74,17 +74,48 @@ fn text_blocks(record: &Value) -> Option<(Role, String, Vec<Value>)> {
     Some((role, text.join("\n\n"), attachments))
 }
 
+/// The API usage an assistant row reports, normalized so `input` counts every prompt
+/// token: Claude reports the cached shares beside `input_tokens`, not inside it.
+fn usage_of(record: &Value) -> Option<MessageUsage> {
+    let usage = record.pointer("/message/usage")?;
+    let plain = usage.get("input_tokens").and_then(Value::as_u64);
+    let cached = usage
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64);
+    let written = usage
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_u64);
+    let input = match (plain, cached, written) {
+        (None, None, None) => None,
+        (plain, cached, written) => Some(
+            plain.unwrap_or(0)
+                .saturating_add(cached.unwrap_or(0))
+                .saturating_add(written.unwrap_or(0)),
+        ),
+    };
+    let output = usage.get("output_tokens").and_then(Value::as_u64);
+    (input.is_some() || output.is_some()).then(|| MessageUsage {
+        input,
+        input_cached: cached,
+        input_cache_write: written,
+        output,
+        output_reasoning: usage
+            .pointer("/output_tokens_details/thinking_tokens")
+            .and_then(Value::as_u64),
+    })
+}
+
 impl Format for ClaudeTranscript {
     const SUPPORTS_TITLES: bool = true;
     type State = ();
-
     fn message(record: &Value, offset: u64, end: u64, _state: &mut ()) -> Option<Message> {
         let (role, raw, attachments) = text_blocks(record)?;
         let content = visible_content(&raw);
         if content.trim().is_empty() && attachments.is_empty() {
             return None;
         }
-        // Assistant rows wrap the raw API message, which names the model that wrote them.
+        // Assistant rows wrap the raw API message, which names the model and reports its
+        // own token usage. Every visible row has carried its response's usage so far.
         let model = if role == Role::Assistant {
             record
                 .pointer("/message/model")
@@ -94,6 +125,11 @@ impl Format for ClaudeTranscript {
                     name: model.to_owned(),
                     effort: None,
                 })
+        } else {
+            None
+        };
+        let usage = if role == Role::Assistant {
+            usage_of(record)
         } else {
             None
         };
@@ -110,6 +146,7 @@ impl Format for ClaudeTranscript {
             offset,
             end,
             model,
+            usage,
         })
     }
 
@@ -364,10 +401,6 @@ mod tests {
 
     #[test]
     fn images_are_metadata_only() {
-        let record: Value = serde_json::from_str(
-            r#"{"type":"user","uuid":"a","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}"#,
-        )
-        .unwrap();
         let message = message_of(
             r#"{"type":"user","uuid":"a","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}"#,
         );
@@ -402,6 +435,28 @@ mod tests {
             r#"{"type":"user","uuid":"d","message":{"content":"hi"}}"#,
         );
         assert_eq!(prompt.model, None);
+    }
+
+    #[test]
+    fn assistant_rows_report_their_api_usage_and_prompts_report_none() {
+        let assistant = message_of(
+            r#"{"type":"assistant","uuid":"a","message":{"model":"m","usage":{"input_tokens":100,"cache_read_input_tokens":9000,"cache_creation_input_tokens":50,"output_tokens":577,"output_tokens_details":{"thinking_tokens":449}},"content":[{"type":"text","text":"yo"}]}}"#,
+        );
+        // Claude reports the cached shares beside `input_tokens`, so `input` counts them in.
+        assert_eq!(
+            assistant.usage,
+            Some(MessageUsage {
+                input: Some(9150),
+                input_cached: Some(9000),
+                input_cache_write: Some(50),
+                output: Some(577),
+                output_reasoning: Some(449),
+            })
+        );
+        let prompt = message_of(
+            r#"{"type":"user","uuid":"b","message":{"content":"hi"}}"#,
+        );
+        assert_eq!(prompt.usage, None);
     }
 
     #[test]

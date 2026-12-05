@@ -1024,13 +1024,15 @@ fn assistant_message_counts_are_final_at_eof_and_backfill_when_reopening_an_olde
     assert!(b.excluded_by_default());
     drop(store);
 
-    // An index written before `assistant_messages` and the model columns were persisted
-    // reopens at schema version 2; opening it again counts the already-indexed messages back in.
+    // An index written before `assistant_messages` and the model and usage columns were
+    // persisted reopens at schema version 2; opening it again counts the already-indexed
+    // messages back in.
     rusqlite::Connection::open(&fixture.database)
         .unwrap()
         .execute_batch(
             "ALTER TABLE messages DROP COLUMN model;
              ALTER TABLE messages DROP COLUMN effort;
+             ALTER TABLE messages DROP COLUMN usage;
              PRAGMA user_version=2;
              UPDATE sessions SET data=json_remove(data,'$.assistant_messages');",
         )
@@ -1097,4 +1099,55 @@ fn a_parser_version_change_reindexes_unchanged_transcripts() {
     let summarizes = counting.summarizes.clone();
     run_scan(&fixture.database, counting);
     assert_eq!(summarizes.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn session_usage_totals_come_from_recorded_metrics_or_indexed_spans() {
+    let fixture = Fixture::new();
+    let a = fixture.session(
+        A,
+        &[
+            start(),
+            msg("user.message", "2026-01-01T00:01:00Z", "question"),
+            json!({"type":"assistant.message","timestamp":"2026-01-01T00:02:00Z",
+                "data":{"content":"answer","model":"k3-256k","outputTokens":30}}),
+        ],
+    );
+    let mut store = Store::open(&fixture.database).unwrap();
+    let session = fixture.index(&mut store, &a);
+    // Indexing reached the end, so the spans are summed into the session totals.
+    let usage = session.usage.expect("session totals are known at eof");
+    assert_eq!(usage.tokens.output, Some(30));
+    assert_eq!(usage.tokens.input, None, "per-message events carry no input");
+    assert_eq!(usage.aiu, None);
+    let key = a.key.storage_key();
+    let infos = store.message_infos(&key).unwrap();
+    let answer = infos.iter().find(|info| info.role == Role::Assistant).unwrap();
+    assert_eq!(answer.usage.as_ref().unwrap().output, Some(30));
+    assert_eq!(answer.model.as_ref().unwrap().name, "k3-256k");
+    drop(store);
+
+    // A session whose driver recorded its own totals keeps them instead of the sums;
+    // the shutdown event only exists in the tail of the transcript.
+    let b = fixture.session(
+        B,
+        &[
+            start(),
+            msg("user.message", "2026-01-02T00:00:00Z", "question"),
+            json!({"type":"assistant.message","timestamp":"2026-01-02T00:01:00Z",
+                "data":{"content":"answer","outputTokens":10}}),
+            json!({"type":"session.shutdown","timestamp":"2026-01-02T00:02:00Z",
+                "data":{"totalPremiumRequests":2,"totalNanoAiu":7,
+                    "modelMetrics":{"m":{"usage":{"inputTokens":500,"outputTokens":40,
+                        "cacheReadTokens":100}}}}}),
+        ],
+    );
+    let mut store = Store::open(&fixture.database).unwrap();
+    let recorded = fixture.index(&mut store, &b);
+    let usage = recorded.usage.expect("recorded totals survive indexing");
+    assert_eq!(usage.tokens.input, Some(500));
+    assert_eq!(usage.tokens.input_cached, Some(100));
+    assert_eq!(usage.tokens.output, Some(40), "the recorded total wins over the span sum of 10");
+    assert_eq!(usage.aiu, Some(7));
+    assert_eq!(usage.premium_requests, Some(2));
 }

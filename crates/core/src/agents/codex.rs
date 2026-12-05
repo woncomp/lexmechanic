@@ -92,21 +92,67 @@ fn turn_model(record: &Value) -> Option<MessageModel> {
     })
 }
 
+/// The cumulative usage a `token_usage_record` reports for its turn; the last record of a
+/// turn holds the whole turn's consumption.
+fn turn_usage_of(record: &Value) -> Option<MessageUsage> {
+    let usage = record.pointer("/payload/turn_token_usage")?;
+    let input = usage.get("input_tokens").and_then(Value::as_u64);
+    let cached = usage.get("cached_input_tokens").and_then(Value::as_u64);
+    let written = usage.get("cache_write_input_tokens").and_then(Value::as_u64);
+    let output = usage.get("output_tokens").and_then(Value::as_u64);
+    let reasoning = usage.get("reasoning_output_tokens").and_then(Value::as_u64);
+    (input.is_some() || output.is_some()).then(|| MessageUsage {
+        input,
+        input_cached: cached,
+        input_cache_write: written,
+        output,
+        output_reasoning: reasoning,
+    })
+}
+
+/// What a streaming read accumulates: the current turn's model, plus the turn boundaries
+/// and per-turn usage a snapshot replay needs to attribute the turn consumption afterwards.
+#[derive(Clone, Default)]
+pub(super) struct TurnState {
+    pub model: Option<MessageModel>,
+    /// The byte offset and id of every `turn_context` seen, in stream order.
+    pub turn_starts: Vec<(u64, String)>,
+    /// The latest `turn_token_usage` seen per turn id; the last one is the whole turn.
+    pub turn_usage: HashMap<String, MessageUsage>,
+}
+
 /// The model of the rollout turn being read, from its `turn_context` record.
 pub(super) type TurnModel = Option<MessageModel>;
 
 impl Format for Rollout {
-    type State = Option<MessageModel>;
+    type State = TurnState;
 
     fn message(
         record: &Value,
         offset: u64,
         end: u64,
-        state: &mut Option<MessageModel>,
+        state: &mut TurnState,
     ) -> Option<Message> {
         // A turn_context precedes each user turn; its model answers that turn's messages.
         if record.get("type").and_then(Value::as_str) == Some("turn_context") {
-            *state = turn_model(record);
+            state.model = turn_model(record);
+            if let Some(turn_id) = record
+                .pointer("/payload/turn_id")
+                .and_then(Value::as_str)
+            {
+                state.turn_starts.push((offset, turn_id.to_owned()));
+            }
+            return None;
+        }
+        // Usage records trail their response; a snapshot replay collects them here and
+        // attributes the whole turn afterwards. Resumed plain-file reads use an index.
+        if record.get("type").and_then(Value::as_str) == Some("token_usage_record") {
+            if let (Some(turn_id), Some(usage)) = (
+                record.pointer("/payload/turn_id").and_then(Value::as_str),
+                turn_usage_of(record),
+            ) {
+                state.turn_usage.insert(turn_id.to_owned(), usage);
+            }
             return None;
         }
         let (role, raw, attachments) = item(record)?;
@@ -126,7 +172,8 @@ impl Format for Rollout {
             attachments,
             offset,
             end,
-            model: state.clone(),
+            model: state.model.clone(),
+            usage: None,
         })
     }
 
@@ -135,10 +182,11 @@ impl Format for Rollout {
     }
 
     fn wants(line: &[u8]) -> bool {
-        // Most lines are tool traffic and token counts; only these three kinds are read.
+        // Most lines are tool traffic and token counts; only these four kinds are read.
         contains(line, b"\"item_completed\"")
             || contains(line, b"\"session_meta\"")
             || contains(line, b"\"turn_context\"")
+            || contains(line, b"\"token_usage_record\"")
     }
 
     fn header(record: &Value, header: &mut Header) {
@@ -340,6 +388,134 @@ pub(super) fn chain(
     Chain { base, warning }
 }
 
+/// The full usage of each turn of a rollout, keyed by the byte offset of the turn's last
+/// agent message, from one filtered pass over the file.
+fn scan_turn_usages(rollout: &Path, size: u64) -> Result<HashMap<u64, MessageUsage>> {
+    let file = fs::File::open(rollout)?;
+    anyhow::ensure!(
+        file.metadata()?.len() >= size,
+        "Transcript was truncated during this operation; refresh to retry"
+    );
+    let mut reader = BufReader::new(file.take(size));
+    let mut line = Vec::new();
+    let mut offset = 0_u64;
+    // The last agent message of each turn id, and the latest cumulative usage per turn id.
+    let mut last_agent: HashMap<String, u64> = HashMap::new();
+    let mut usage: HashMap<String, MessageUsage> = HashMap::new();
+    loop {
+        line.clear();
+        let count = reader.read_until(b'\n', &mut line)?;
+        if count == 0 {
+            break;
+        }
+        let start = offset;
+        offset += count as u64;
+        if !contains(&line, b"\"AgentMessage\"") && !contains(&line, b"\"token_usage_record\"") {
+            continue;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let payload = record.get("payload");
+        let turn_id = payload
+            .and_then(|payload| payload.get("turn_id"))
+            .and_then(Value::as_str);
+        match record.get("type").and_then(Value::as_str) {
+            Some("event_msg") => {
+                let agent = payload
+                    .and_then(|payload| payload.get("item"))
+                    .is_some_and(|item| item.get("type").and_then(Value::as_str) == Some("AgentMessage"));
+                if agent
+                    && let Some(turn_id) = turn_id
+                {
+                    last_agent.insert(turn_id.to_owned(), start);
+                }
+            }
+            Some("token_usage_record") => {
+                if let (Some(turn_id), Some(usage_of_turn)) =
+                    (turn_id, turn_usage_of(&record))
+                {
+                    usage.insert(turn_id.to_owned(), usage_of_turn);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(last_agent
+        .into_iter()
+        .filter_map(|(turn, start)| usage.remove(&turn).map(|usage| (start, usage)))
+        .collect())
+}
+
+/// Attaches each turn's full usage to the turn's last agent message.
+fn attribute_turn_usage(batch: &mut ReadBatch, state: &TurnState) {
+    if state.turn_starts.is_empty() || state.turn_usage.is_empty() {
+        return;
+    }
+    // A record belongs to the turn whose context starts at or before it.
+    let turn_of = |offset: u64| -> Option<&String> {
+        let index = state
+            .turn_starts
+            .partition_point(|(start, _)| *start <= offset)
+            .checked_sub(1)?;
+        Some(&state.turn_starts[index].1)
+    };
+    let mut last: HashMap<&String, usize> = HashMap::new();
+    for (index, message) in batch.messages.iter().enumerate() {
+        if message.role == Role::Assistant
+            && let Some(turn) = turn_of(message.offset)
+        {
+            last.insert(turn, index);
+        }
+    }
+    for (turn, index) in last {
+        if batch.messages[index].usage.is_none()
+            && let Some(usage) = state.turn_usage.get(turn)
+        {
+            batch.messages[index].usage = Some(usage.clone());
+        }
+    }
+}
+
+/// The rollout read both Codex adapters serve: the shared streaming read with turn state,
+/// plus the turn-usage attribution that a resumed read cannot derive from its state.
+pub(super) fn read_batch(
+    files: &Files,
+    candidate: &Candidate,
+    cursor: u64,
+    budget: usize,
+    cancel: &Cancellation,
+) -> Result<ReadBatch> {
+    let (base, _) = files.base(&candidate.events_path, false)?;
+    let mut state = TurnState {
+        model: files.turn_state(&candidate.events_path, cursor)?,
+        ..Default::default()
+    };
+    let batch = jsonl::read_batch::<Rollout>(candidate, &base, cursor, budget, cancel, &mut state);
+    match batch {
+        Ok(mut batch) => {
+            files.keep_turn_state(&candidate.events_path, batch.cursor, &state.model);
+            // Snapshot replays yield the whole stream at once, so the state saw every
+            // turn's usage record. Resumed plain-file reads take the whole-file index.
+            if base.is_empty() && !jsonl::is_compressed(&candidate.events_path) {
+                if let Ok(index) = files.turn_usages(&candidate.events_path, candidate.size) {
+                    for message in &mut batch.messages {
+                        if message.usage.is_none()
+                            && let Some(usage) = index.get(&message.offset)
+                        {
+                            message.usage = Some(usage.clone());
+                        }
+                    }
+                }
+            } else if cursor == 0 {
+                attribute_turn_usage(&mut batch, &state);
+            }
+            Ok(batch)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The rollout index and history chains of one Codex home, shared by both Codex adapters.
 pub(super) struct Files {
     /// The Codex home, or empty when it must be inferred from a rollout path.
@@ -349,6 +525,9 @@ pub(super) struct Files {
     metas: Mutex<HashMap<PathBuf, Arc<Meta>>>,
     /// The turn model a resumed read continues with, per rollout, and the cursor it is valid at.
     turn_models: Mutex<HashMap<PathBuf, (u64, TurnModel)>>,
+    /// The full usage of each turn, keyed by the byte offset of the turn's last agent
+    /// message, per rollout. Rollouts only grow, so the file size gates the cache.
+    turn_usages: Mutex<HashMap<PathBuf, (u64, Arc<HashMap<u64, MessageUsage>>)>>,
 }
 
 impl Files {
@@ -359,6 +538,7 @@ impl Files {
             chains: Mutex::new(HashMap::new()),
             metas: Mutex::new(HashMap::new()),
             turn_models: Mutex::new(HashMap::new()),
+            turn_usages: Mutex::new(HashMap::new()),
         }
     }
 
@@ -436,7 +616,7 @@ impl Files {
         let state = if cursor == 0 {
             TurnModel::default()
         } else {
-            let mut state = TurnModel::default();
+            let mut model = TurnModel::default();
             let file = fs::File::open(rollout)?;
             anyhow::ensure!(
                 file.metadata()?.len() >= cursor,
@@ -455,10 +635,10 @@ impl Files {
                 if let Ok(record) = serde_json::from_slice::<Value>(&line) {
                     // The same rule the streaming read follows: a turn_context without a model
                     // leaves the turn unknown rather than carry the previous one forward.
-                    state = turn_model(&record);
+                    model = turn_model(&record);
                 }
             }
-            state
+            model
         };
         self.turn_models
             .lock()
@@ -472,6 +652,28 @@ impl Files {
         if let Ok(mut models) = self.turn_models.lock() {
             models.insert(rollout.to_owned(), (cursor, state.clone()));
         }
+    }
+
+    /// The full usage of each turn, keyed by the byte offset of the turn's last agent
+    /// message. A resumed plain-file read cannot wait for usage records that trail their
+    /// messages across a batch boundary, so this index answers from a whole-file scan.
+    pub(super) fn turn_usages(
+        &self,
+        rollout: &Path,
+        size: u64,
+    ) -> Result<Arc<HashMap<u64, MessageUsage>>> {
+        let mut cached = self
+            .turn_usages
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Codex rollout metadata failed"))?;
+        if let Some((at, index)) = cached.get(rollout)
+            && *at == size
+        {
+            return Ok(index.clone());
+        }
+        let index = Arc::new(scan_turn_usages(rollout, size)?);
+        cached.insert(rollout.to_owned(), (size, index.clone()));
+        Ok(index)
     }
 
     fn rollouts(&self, rollout: &Path) -> Result<Arc<Rollouts>> {
@@ -763,22 +965,7 @@ impl AgentAdapter for Codex {
         budget: usize,
         cancel: &Cancellation,
     ) -> Result<ReadBatch> {
-        let (base, _) = self.files.base(&candidate.events_path, false)?;
-        let mut state = self.files.turn_state(&candidate.events_path, cursor)?;
-        let batch = jsonl::read_batch::<Rollout>(
-            candidate,
-            &base,
-            cursor,
-            budget,
-            cancel,
-            &mut state,
-        );
-        // The state now stands at the batch's end cursor, seeding the next resumed read.
-        if let Ok(batch) = &batch {
-            self.files
-                .keep_turn_state(&candidate.events_path, batch.cursor, &state);
-        }
-        batch
+        read_batch(&self.files, candidate, cursor, budget, cancel)
     }
 
     fn original_message(&self, candidate: &Candidate, cached: &Message) -> Result<String> {
@@ -797,7 +984,7 @@ mod tests {
             r#"{"timestamp":"2026-11-20T03:48:05.524Z","ordinal":9,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":"hello"},{"type":"local_image","path":"C:\\a.png"}]}}}"#,
         )
         .unwrap();
-        let mut state = TurnModel::default();
+        let mut state = TurnState::default();
         let message = Rollout::message(&user, 0, 1, &mut state).unwrap();
         assert_eq!(
             (message.role, message.content.as_str(), message.id.as_str()),
@@ -843,7 +1030,7 @@ mod tests {
             ))
             .unwrap()
         };
-        let mut state = TurnModel::default();
+        let mut state = TurnState::default();
         // Before any turn context, the turn's model is unknown.
         assert_eq!(Rollout::message(&agent("early"), 0, 1, &mut state).unwrap().model, None);
         let first = turn("gpt-6-luna", "high");
@@ -868,7 +1055,7 @@ mod tests {
                 effort: Some("low".into()),
             })
         );
-        state = None;
+        state.model = None;
         let bare: Value = serde_json::from_str(
             r#"{"timestamp":"2026-11-20T03:48:20.000Z","ordinal":14,"type":"turn_context","payload":{"turn_id":"t2"}}"#,
         )
@@ -911,5 +1098,99 @@ mod tests {
         let mut header = Header::default();
         Rollout::header(&record, &mut header);
         assert_eq!(header.workspace.as_deref(), Some("D:\\Work"));
+    }
+
+    #[test]
+    fn turn_usage_lands_on_the_last_agent_message_of_each_turn() {
+        let mut state = TurnState::default();
+        state.turn_starts = vec![(0, "t1".into()), (100, "t2".into())];
+        state.turn_usage.insert(
+            "t1".into(),
+            MessageUsage {
+                input: Some(1000),
+                output: Some(50),
+                ..Default::default()
+            },
+        );
+        state.turn_usage.insert(
+            "t2".into(),
+            MessageUsage {
+                output: Some(20),
+                ..Default::default()
+            },
+        );
+        let message = |id: &str, offset: u64| Message {
+            id: id.into(),
+            role: Role::Assistant,
+            time: MessageTime::Missing,
+            content: id.into(),
+            attachments: Vec::new(),
+            offset,
+            end: offset + 1,
+            model: None,
+            usage: None,
+        };
+        let mut batch = ReadBatch {
+            messages: vec![
+                message("before-any-turn", 90),
+                message("mid-turn", 60),
+                message("ends-t1", 70),
+                message("ends-t2", 120),
+            ],
+            cursor: 0,
+            eof: true,
+            incomplete_tail: false,
+            diagnostics: Vec::new(),
+        };
+        attribute_turn_usage(&mut batch, &state);
+        assert_eq!(batch.messages[0].usage, None);
+        assert_eq!(batch.messages[1].usage, None);
+        assert_eq!(
+            batch.messages[2].usage.as_ref().unwrap().output,
+            Some(50),
+            "the last agent message of the first turn carries the turn's usage"
+        );
+        assert_eq!(
+            batch.messages[3].usage.as_ref().unwrap().output,
+            Some(20),
+            "the second turn's usage lands on its own last message"
+        );
+    }
+
+    #[test]
+    fn the_turn_usage_index_answers_for_resumed_reads() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rollout.jsonl");
+        let first = r#"{"ordinal":1,"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"AgentMessage","id":"a","content":[{"type":"Text","text":"early"}]}}}"#;
+        let second = r#"{"ordinal":2,"type":"event_msg","payload":{"type":"item_completed","turn_id":"t1","item":{"type":"AgentMessage","id":"b","content":[{"type":"Text","text":"final"}]}}}"#;
+        let usage_line = r#"{"ordinal":3,"type":"token_usage_record","payload":{"turn_id":"t1","usage":{},"turn_token_usage":{"input_tokens":1000,"cached_input_tokens":800,"output_tokens":60,"reasoning_output_tokens":12}}}"#;
+        fs::write(
+            &path,
+            format!("{first}\n{second}\n{usage_line}\n{{\"unrelated\":true}}\n"),
+        )
+        .unwrap();
+        let files = Files::new(directory.path().to_path_buf());
+        let size = fs::metadata(&path).unwrap().len();
+        let index = files.turn_usages(&path, size).unwrap();
+        // The turn's usage sits at its last agent message, which the second line starts.
+        let at = first.len() as u64 + 1;
+        let usage = index.get(&at).expect("usage keyed by the last message offset");
+        assert_eq!(
+            usage,
+            &MessageUsage {
+                input: Some(1000),
+                input_cached: Some(800),
+                output: Some(60),
+                output_reasoning: Some(12),
+                ..Default::default()
+            }
+        );
+        assert_eq!(index.len(), 1);
+        // A grown file rescans instead of serving the stale index.
+        fs::write(&path, format!("{first}\n{second}\n{usage_line}\n")).unwrap();
+        let grown = files
+            .turn_usages(&path, fs::metadata(&path).unwrap().len())
+            .unwrap();
+        assert_eq!(grown.len(), 1);
     }
 }

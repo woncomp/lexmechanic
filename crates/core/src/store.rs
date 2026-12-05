@@ -16,8 +16,8 @@ use std::{
     time::Duration,
 };
 
-const SCHEMA_VERSION: i64 = 4;
-const PARSER_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 5;
+const PARSER_VERSION: i64 = 3;
 
 pub struct Store {
     pub(crate) connection: Connection,
@@ -34,6 +34,7 @@ pub struct MessageInfo {
     pub native_id: String,
     pub attachment_names: Vec<String>,
     pub model: Option<MessageModel>,
+    pub usage: Option<MessageUsage>,
 }
 
 impl Store {
@@ -65,7 +66,7 @@ impl Store {
                     role TEXT NOT NULL, time TEXT NOT NULL,
                     body TEXT NOT NULL, folded TEXT NOT NULL, attachments TEXT NOT NULL,
                     start INTEGER NOT NULL, end INTEGER NOT NULL,
-                    model TEXT, effort TEXT,
+                    model TEXT, effort TEXT, usage TEXT,
                     UNIQUE(session, start)
                 );
                 CREATE INDEX message_session ON messages(session, ordinal);
@@ -84,7 +85,7 @@ impl Store {
                     cursor INTEGER NOT NULL, prefix BLOB NOT NULL, boundary BLOB NOT NULL,
                     parser INTEGER NOT NULL
                 );
-                PRAGMA user_version=4;
+                PRAGMA user_version=5;
                 COMMIT;",
             )?;
         }
@@ -138,6 +139,14 @@ impl Store {
                 ALTER TABLE messages ADD COLUMN model TEXT;
                 ALTER TABLE messages ADD COLUMN effort TEXT;
                 PRAGMA user_version=4; COMMIT;",
+            )?;
+            version = 4;
+        }
+        if version == 4 {
+            connection.execute_batch(
+                "BEGIN;
+                ALTER TABLE messages ADD COLUMN usage TEXT;
+                PRAGMA user_version=5; COMMIT;",
             )?;
         }
         Ok(Self { connection })
@@ -250,13 +259,13 @@ impl Store {
         target.upsert_session(&session)?;
         let tx = target.connection.transaction()?;
         let mut statement = self.connection.prepare(
-            "SELECT id,ordinal,event_id,role,time,body,folded,attachments,start,end,model,effort
+            "SELECT id,ordinal,event_id,role,time,body,folded,attachments,start,end,model,effort,usage
              FROM messages WHERE session=?1 ORDER BY ordinal",
         )?;
         let mut rows = statement.query([key])?;
         let mut insert = tx.prepare(
-            "INSERT INTO messages(id,session,ordinal,event_id,role,time,body,folded,attachments,start,end,model,effort)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)")?;
+            "INSERT INTO messages(id,session,ordinal,event_id,role,time,body,folded,attachments,start,end,model,effort,usage)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)")?;
         while let Some(row) = rows.next()? {
             cancel.check()?;
             insert.execute(params![
@@ -272,7 +281,8 @@ impl Store {
                 row.get::<_, i64>(8)?,
                 row.get::<_, i64>(9)?,
                 row.get::<_, Option<String>>(10)?,
-                row.get::<_, Option<String>>(11)?
+                row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<String>>(12)?
             ])?;
         }
         drop(insert);
@@ -415,7 +425,8 @@ impl Store {
         for message in &batch.messages {
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO messages(session,ordinal,event_id,role,time,body,folded,
-                    attachments,start,end,model,effort) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                    attachments,start,end,model,effort,usage)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
                 params![
                     key,
                     ordinal,
@@ -429,6 +440,11 @@ impl Store {
                     i64::try_from(message.end)?,
                     message.model.as_ref().map(|model| model.name.as_str()),
                     message.model.as_ref().and_then(|model| model.effort.as_deref()),
+                    message
+                        .usage
+                        .as_ref()
+                        .map(serde_json::to_string)
+                        .transpose()?,
                 ],
             )?;
             if inserted > 0 {
@@ -462,6 +478,11 @@ impl Store {
                 [&key],
                 |row| read_usize(row, 0),
             )?;
+            // Session consumption: the driver's own recorded totals win when the summary
+            // carried them in, otherwise the indexed spans are summed field-wise.
+            if session.usage.is_none() {
+                session.usage = session_usage_sum(&tx, &key)?;
+            }
         }
         session.indexed = batch.eof;
         tx.execute(
@@ -495,7 +516,7 @@ impl Store {
 
     pub fn message_infos(&self, key: &str) -> Result<Vec<MessageInfo>> {
         let mut statement = self.connection.prepare(
-            "SELECT id,ordinal,role,time,length(CAST(body AS BLOB)),substr(body,1,100),event_id,attachments,model,effort
+            "SELECT id,ordinal,role,time,length(CAST(body AS BLOB)),substr(body,1,100),event_id,attachments,model,effort,usage
              FROM messages WHERE session=?1 ORDER BY ordinal")?;
         let rows = statement.query_map([key], |row| {
             Ok((
@@ -509,11 +530,23 @@ impl Store {
                 row.get::<_, String>(7)?,
                 row.get::<_, Option<String>>(8)?,
                 row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
             ))
         })?;
         rows.map(|row| {
-            let (rowid, ordinal, role, time, bytes, preview, native_id, attachments, model, effort) =
-                row?;
+            let (
+                rowid,
+                ordinal,
+                role,
+                time,
+                bytes,
+                preview,
+                native_id,
+                attachments,
+                model,
+                effort,
+                usage,
+            ) = row?;
             let attachments: Vec<serde_json::Value> = serde_json::from_str(&attachments)?;
             let attachment_names = attachments
                 .iter()
@@ -536,15 +569,18 @@ impl Store {
                 native_id,
                 attachment_names,
                 model: read_model(model, effort),
+                usage: usage
+                    .map(|usage| serde_json::from_str(&usage))
+                    .transpose()?,
             })
         })
         .collect()
     }
 
     pub fn message(&self, rowid: i64) -> Result<Message> {
-        let (id, role, time, content, attachments, offset, end, model, effort) =
+        let (id, role, time, content, attachments, offset, end, model, effort, usage) =
             self.connection.query_row(
-                "SELECT event_id,role,time,body,attachments,start,end,model,effort
+                "SELECT event_id,role,time,body,attachments,start,end,model,effort,usage
                  FROM messages WHERE id=?1",
                 [rowid],
                 |row| {
@@ -558,6 +594,7 @@ impl Store {
                         read_u64(row, 6)?,
                         row.get::<_, Option<String>>(7)?,
                         row.get::<_, Option<String>>(8)?,
+                        row.get::<_, Option<String>>(9)?,
                     ))
                 },
             )?;
@@ -570,6 +607,9 @@ impl Store {
             offset,
             end,
             model: read_model(model, effort),
+            usage: usage
+                .map(|usage| serde_json::from_str(&usage))
+                .transpose()?,
         })
     }
 
@@ -891,6 +931,43 @@ fn read_model(name: Option<String>, effort: Option<String>) -> Option<MessageMod
         name,
         effort: effort.filter(|effort| !effort.trim().is_empty()),
     })
+}
+
+/// Field-wise sum of the indexed messages' recorded usage, when any of them carries one.
+fn session_usage_sum(connection: &Connection, key: &str) -> Result<Option<SessionUsage>> {
+    let (input, cached, written, output, reasoning) = connection.query_row(
+        "SELECT
+            SUM(CAST(json_extract(usage,'$.input') AS INTEGER)),
+            SUM(CAST(json_extract(usage,'$.input_cached') AS INTEGER)),
+            SUM(CAST(json_extract(usage,'$.input_cache_write') AS INTEGER)),
+            SUM(CAST(json_extract(usage,'$.output') AS INTEGER)),
+            SUM(CAST(json_extract(usage,'$.output_reasoning') AS INTEGER))
+         FROM messages WHERE session=?1 AND usage IS NOT NULL",
+        [key],
+        |row| {
+            Ok((
+                row.get::<_, Option<i64>>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+            ))
+        },
+    )?;
+    let sum = |value: Option<i64>| -> Option<u64> {
+        value.and_then(|value| u64::try_from(value).ok())
+    };
+    let tokens = MessageUsage {
+        input: sum(input),
+        input_cached: sum(cached),
+        input_cache_write: sum(written),
+        output: sum(output),
+        output_reasoning: sum(reasoning),
+    };
+    Ok((tokens != MessageUsage::default()).then(|| SessionUsage {
+        tokens,
+        ..Default::default()
+    }))
 }
 
 fn read_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {

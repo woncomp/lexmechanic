@@ -121,6 +121,10 @@ pub struct Session {
     /// reached the end of the transcript. Unknown (zero) before that.
     #[serde(default)]
     pub assistant_messages: usize,
+    /// Session-level consumption, known once indexing reached the end (or from the
+    /// driver's own bookkeeping).
+    #[serde(default)]
+    pub usage: Option<SessionUsage>,
 }
 
 impl Session {
@@ -136,6 +140,7 @@ impl Session {
             available: false,
             content_error: Some(reason),
             assistant_messages: 0,
+            usage: None,
         }
     }
 
@@ -185,6 +190,52 @@ impl Role {
     }
 }
 
+/// Token consumption behind a message or a whole session, as the transcript records it.
+/// Every field is absent when the driver does not record it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageUsage {
+    /// Total prompt tokens, including any cached portion.
+    pub input: Option<u64>,
+    /// The prompt tokens served from the provider cache.
+    pub input_cached: Option<u64>,
+    /// The prompt tokens newly written to the provider cache.
+    pub input_cache_write: Option<u64>,
+    /// Completion tokens, including reasoning output.
+    pub output: Option<u64>,
+    /// The reasoning share of `output`.
+    pub output_reasoning: Option<u64>,
+}
+
+impl MessageUsage {
+    /// Field-wise sum of two usages; absent fields pass through.
+    pub fn add(self, other: &MessageUsage) -> MessageUsage {
+        fn add(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+            match (a, b) {
+                (None, None) => None,
+                (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+            }
+        }
+        MessageUsage {
+            input: add(self.input, other.input),
+            input_cached: add(self.input_cached, other.input_cached),
+            input_cache_write: add(self.input_cache_write, other.input_cache_write),
+            output: add(self.output, other.output),
+            output_reasoning: add(self.output_reasoning, other.output_reasoning),
+        }
+    }
+}
+
+/// Session-level consumption for the info card: token totals plus the credit figures a
+/// driver records about the whole session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionUsage {
+    pub tokens: MessageUsage,
+    /// Copilot's recorded nano-AIU for the session.
+    pub aiu: Option<u64>,
+    /// Copilot's recorded premium request count for the session.
+    pub premium_requests: Option<u64>,
+}
+
 /// The model behind a message, as the transcript records it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageModel {
@@ -214,6 +265,9 @@ pub struct Message {
     /// The model that produced this message, when its transcript records one.
     #[serde(default)]
     pub model: Option<MessageModel>,
+    /// The consumption of the span this message ends, when its transcript records it.
+    #[serde(default)]
+    pub usage: Option<MessageUsage>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -453,6 +453,7 @@ mod tests {
             available: true,
             content_error: None,
             assistant_messages: 0,
+            usage: None,
         }
     }
 

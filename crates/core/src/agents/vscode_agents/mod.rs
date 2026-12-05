@@ -10,7 +10,7 @@ mod catalog;
 use super::{
     AgentAdapter, candidate,
     claude::{ClaudeTranscript, Ownership},
-    codex::{Files, Rollout},
+    codex::{self, Files, Rollout},
     copilot_cli, jsonl, source,
 };
 use crate::model::*;
@@ -385,24 +385,7 @@ impl AgentAdapter for VsCodeAgents {
                     &mut (),
                 )
             }
-            Driver::Codex => {
-                let base = self.base(&candidate.events_path)?;
-                let mut state = self.codex.turn_state(&candidate.events_path, cursor)?;
-                let batch = jsonl::read_batch::<Rollout>(
-                    candidate,
-                    &base,
-                    cursor,
-                    budget,
-                    cancel,
-                    &mut state,
-                );
-                // The state now stands at the batch's end cursor, seeding the next resumed read.
-                if let Ok(batch) = &batch {
-                    self.codex
-                        .keep_turn_state(&candidate.events_path, batch.cursor, &state);
-                }
-                batch
-            }
+            Driver::Codex => codex::read_batch(&self.codex, candidate, cursor, budget, cancel),
         }
     }
 

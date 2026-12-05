@@ -155,7 +155,8 @@ fn message(event: &Event, offset: u64, end: u64) -> Option<Message> {
     if content.trim().is_empty() && attachments.is_empty() {
         return None;
     }
-    // Assistant events name the model that answered; prompts carry no model of their own.
+    // Assistant events name the model that answered and count their own output tokens;
+    // prompts carry neither of their own.
     let model = if role == Role::Assistant {
         event
             .data
@@ -169,6 +170,18 @@ fn message(event: &Event, offset: u64, end: u64) -> Option<Message> {
     } else {
         None
     };
+    let usage = if role == Role::Assistant {
+        event
+            .data
+            .get("outputTokens")
+            .and_then(Value::as_u64)
+            .map(|output| MessageUsage {
+                output: Some(output),
+                ..Default::default()
+            })
+    } else {
+        None
+    };
     Some(Message {
         id: event.id.clone().unwrap_or_else(|| format!("byte-{offset}")),
         role,
@@ -178,6 +191,7 @@ fn message(event: &Event, offset: u64, end: u64) -> Option<Message> {
         offset,
         end,
         model,
+        usage,
     })
 }
 
@@ -377,6 +391,7 @@ pub(super) fn summarize_log(
         available: true,
         content_error: None,
         assistant_messages: 0,
+        usage: None,
     };
     let mut reader = BufReader::new(File::open(&candidate.events_path)?.take(candidate.size));
     let mut line = Vec::new();
@@ -438,7 +453,12 @@ pub(super) fn summarize_log(
     if summary.name.is_empty() {
         summary.name = candidate.key.native.chars().take(8).collect();
     }
-    summary.latest = tail_time(&candidate.events_path, candidate.size, PROBE_BYTES, cancel)?;
+    let (latest, recorded) =
+        tail_time(&candidate.events_path, candidate.size, PROBE_BYTES, cancel)?;
+    summary.latest = latest;
+    // A clean shutdown records the session's own consumption totals; the batch reader
+    // cannot recover them from per-message events, so the summary carries them.
+    summary.usage = recorded;
     Ok(summary)
 }
 
@@ -511,7 +531,38 @@ pub(super) fn read_log(
     Ok(batch)
 }
 
-fn tail_time(path: &Path, limit: u64, budget: usize, cancel: &Cancellation) -> Result<MessageTime> {
+/// The recorded session consumption a `session.shutdown` event reports: token totals
+/// summed across the models the session used, plus Copilot's own credit figures.
+fn session_usage_of(data: &Value) -> Option<SessionUsage> {
+    let metrics = data.get("modelMetrics")?.as_object()?;
+    let mut tokens = MessageUsage::default();
+    for metric in metrics.values() {
+        if let Some(usage) = metric.get("usage") {
+            tokens = tokens.add(&MessageUsage {
+                input: usage.get("inputTokens").and_then(Value::as_u64),
+                input_cached: usage.get("cacheReadTokens").and_then(Value::as_u64),
+                input_cache_write: usage.get("cacheWriteTokens").and_then(Value::as_u64),
+                output: usage.get("outputTokens").and_then(Value::as_u64),
+                output_reasoning: usage.get("reasoningTokens").and_then(Value::as_u64),
+            });
+        }
+    }
+    let aiu = data.get("totalNanoAiu").and_then(Value::as_u64);
+    let premium_requests = data.get("totalPremiumRequests").and_then(Value::as_u64);
+    let empty = tokens == MessageUsage::default() && aiu.is_none() && premium_requests.is_none();
+    (!empty).then(|| SessionUsage {
+        tokens,
+        aiu,
+        premium_requests,
+    })
+}
+
+fn tail_time(
+    path: &Path,
+    limit: u64,
+    budget: usize,
+    cancel: &Cancellation,
+) -> Result<(MessageTime, Option<SessionUsage>)> {
     let mut file = File::open(path)?;
     anyhow::ensure!(
         file.metadata()?.len() >= limit,
@@ -520,6 +571,7 @@ fn tail_time(path: &Path, limit: u64, budget: usize, cancel: &Cancellation) -> R
     let mut position = limit;
     let mut remainder = Vec::new();
     let mut bytes = 0;
+    let mut recorded: Option<SessionUsage> = None;
     while position > 0 && bytes < budget {
         cancel.check()?;
         let length = position.min(BLOCK_BYTES);
@@ -532,26 +584,37 @@ fn tail_time(path: &Path, limit: u64, budget: usize, cancel: &Cancellation) -> R
         let mut end = block.len();
         for start in (0..block.len()).rev().filter(|&i| block[i] == b'\n') {
             let line = &block[start + 1..end];
-            if let Ok(event) = serde_json::from_slice::<Event>(line)
-                && let Some(message) = message(&event, 0, 0)
-                && message.time.value().is_some()
-            {
-                return Ok(message.time);
+            if let Ok(event) = serde_json::from_slice::<Event>(line) {
+                // The scan runs backwards, so the first shutdown found is the last one.
+                if recorded.is_none()
+                    && event.kind == "session.shutdown"
+                {
+                    recorded = session_usage_of(&event.data);
+                }
+                if let Some(message) = message(&event, 0, 0)
+                    && message.time.value().is_some()
+                {
+                    // The latest message time is known; a shutdown, when present, sits at
+                    // the end too, so both are settled without scanning further back.
+                    return Ok((message.time, recorded));
+                }
             }
             end = start;
         }
         remainder = block[..end].to_vec();
     }
     if position == 0 {
-        if let Ok(event) = serde_json::from_slice::<Event>(&remainder)
-            && let Some(message) = message(&event, 0, 0)
-        {
-            return Ok(message.time);
+        if let Ok(event) = serde_json::from_slice::<Event>(&remainder) {
+            if recorded.is_none() && event.kind == "session.shutdown" {
+                recorded = session_usage_of(&event.data);
+            }
+            if let Some(message) = message(&event, 0, 0) {
+                return Ok((message.time, recorded));
+            }
         }
-        Ok(MessageTime::Missing)
-    } else {
-        Ok(MessageTime::Pending)
+        return Ok((MessageTime::Missing, recorded));
     }
+    Ok((MessageTime::Pending, recorded))
 }
 
 #[cfg(test)]
@@ -566,7 +629,7 @@ mod tests {
     #[test]
     fn assistant_events_carry_their_model_and_prompts_carry_none() {
         let assistant = message_of(
-            r#"{"type":"assistant.message","id":"m1","timestamp":"2026-08-01T13:34:07.289Z","data":{"messageId":"x","model":"k3-256k","content":"hello"}}"#,
+            r#"{"type":"assistant.message","id":"m1","timestamp":"2026-08-01T13:34:07.289Z","data":{"messageId":"x","model":"k3-256k","content":"hello","outputTokens":97}}"#,
         )
         .unwrap();
         assert_eq!(
@@ -574,6 +637,13 @@ mod tests {
             Some(MessageModel {
                 name: "k3-256k".into(),
                 effort: None,
+            })
+        );
+        assert_eq!(
+            assistant.usage,
+            Some(MessageUsage {
+                output: Some(97),
+                ..Default::default()
             })
         );
         // A blank model field is not a model.
@@ -587,5 +657,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(prompt.model, None);
+        assert_eq!(prompt.usage, None);
+    }
+
+    #[test]
+    fn shutdown_events_record_the_session_consumption() {
+        let usage = session_usage_of(&serde_json::json!({
+            "totalPremiumRequests": 3,
+            "totalNanoAiu": 1_500_000_000u64,
+            "modelMetrics": {
+                "k3-256k": {"usage": {"inputTokens": 207585, "outputTokens": 2490,
+                    "cacheReadTokens": 195840, "cacheWriteTokens": 0, "reasoningTokens": 1000}},
+                "gpt-5-mini": {"usage": {"inputTokens": 1000, "outputTokens": 10,
+                    "cacheReadTokens": 0, "cacheWriteTokens": 0, "reasoningTokens": 0}}
+            }
+        }))
+        .unwrap();
+        assert_eq!(usage.tokens.input, Some(208585));
+        assert_eq!(usage.tokens.input_cached, Some(195840));
+        assert_eq!(usage.tokens.output, Some(2500));
+        assert_eq!(usage.tokens.output_reasoning, Some(1000));
+        assert_eq!(usage.aiu, Some(1_500_000_000));
+        assert_eq!(usage.premium_requests, Some(3));
+        // Metrics without any figures report nothing.
+        assert_eq!(session_usage_of(&serde_json::json!({"modelMetrics": {}})), None);
+        assert_eq!(session_usage_of(&serde_json::json!({})), None);
     }
 }

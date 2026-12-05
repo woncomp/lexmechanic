@@ -193,7 +193,7 @@ fn scan_source(
     for candidate in candidates {
         cancel.check()?;
         let (known, parser_current) = {
-            let mut store = writer
+            let store = writer
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Index writer failed"))?;
             let key = &candidate.key.storage_key();

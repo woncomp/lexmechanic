@@ -178,6 +178,7 @@ pub(super) fn summarize<F: Format>(
         available: true,
         content_error: None,
         assistant_messages: 0,
+        usage: None,
     };
     let snapshot = is_snapshot(candidate, base);
     let mut header = Header::default();

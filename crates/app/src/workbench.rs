@@ -26,7 +26,7 @@ use gpui_kit::{
     *,
 };
 use lexmechanic_core::{
-    model::{Cancellation, Role, Session, TimeMode},
+    model::{Cancellation, MessageUsage, Role, Session, TimeMode},
     scan::{ScanEvent, ScanProgress},
     search::{HitKind, SearchCursor, SearchHit, SearchQuery},
 };
@@ -1873,6 +1873,30 @@ impl Workbench {
                     .child(stat_chip("Conversation size", total_size))
                     .child(stat_chip("Bookmarks", bookmark_count.to_string())),
             )
+            // Session consumption, from the driver's own totals or the indexed spans.
+            // Chips only appear for figures the driver records, so other agents add none.
+            .when_some(session.usage.as_ref(), |card, usage| {
+                let mut row = h_flex().flex_wrap().gap_x_6().gap_y_2().content_start();
+                if let Some(input) = usage.tokens.input {
+                    row = row.child(stat_chip("Input", compact_tokens(input)));
+                }
+                if let Some(cached) = usage.tokens.input_cached {
+                    row = row.child(stat_chip("Cached", compact_tokens(cached)));
+                }
+                if let Some(output) = usage.tokens.output {
+                    row = row.child(stat_chip("Output", compact_tokens(output)));
+                }
+                if let Some(reasoning) = usage.tokens.output_reasoning {
+                    row = row.child(stat_chip("Reasoning", compact_tokens(reasoning)));
+                }
+                if let Some(aiu) = usage.aiu {
+                    row = row.child(stat_chip("nAIU", compact_tokens(aiu)));
+                }
+                if let Some(premium) = usage.premium_requests {
+                    row = row.child(stat_chip("Premium requests", premium.to_string()));
+                }
+                card.child(row)
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -2134,6 +2158,22 @@ impl Workbench {
                         .child(format!("Attachment · {name} (not loaded)")),
                 );
             }
+        }
+        // The consumption line ends the card: the span's usage sits bottom-right in gray.
+        if last_part
+            && role == Role::Assistant
+            && let Some(usage) = message.info.usage.as_ref()
+            && !usage_line(usage).is_empty()
+        {
+            card = card.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_end()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(usage_line(usage)),
+            );
         }
         card.into_any_element()
     }
@@ -2907,6 +2947,45 @@ fn active_tab_index(tabs: &Tabs) -> Option<usize> {
     tabs.items
         .iter()
         .position(|tab| tabs.active.as_ref() == Some(&tab.key))
+}
+
+/// Token counts in the reader's compact form: 999, 12.0k, 1.2M.
+fn compact_tokens(value: u64) -> String {
+    if value >= 1_000_000 {
+        format!("{:.1}M", value as f64 / 1_000_000.)
+    } else if value >= 1_000 {
+        format!("{:.1}k", value as f64 / 1_000.)
+    } else {
+        value.to_string()
+    }
+}
+
+/// The consumption line of a message: every field its driver recorded. Shares are only
+/// shown when they carry information, so a cache hit of zero stays off the line.
+fn usage_line(usage: &MessageUsage) -> String {
+    let compact = |value: Option<u64>| value.filter(|value| *value > 0).map(compact_tokens);
+    let mut line = String::new();
+    if let Some(input) = usage.input {
+        line.push_str(&format!("in {}", compact_tokens(input)));
+        match (compact(usage.input_cached), compact(usage.input_cache_write)) {
+            (Some(cached), Some(written)) => {
+                line.push_str(&format!(" ({cached} cached · {written} written)"))
+            }
+            (Some(cached), None) => line.push_str(&format!(" ({cached} cached)")),
+            (None, Some(written)) => line.push_str(&format!(" ({written} written)")),
+            (None, None) => {}
+        }
+    }
+    if let Some(output) = usage.output {
+        if !line.is_empty() {
+            line.push_str(" · ");
+        }
+        line.push_str(&format!("out {}", compact_tokens(output)));
+        if let Some(reasoning) = compact(usage.output_reasoning) {
+            line.push_str(&format!(" ({reasoning} reasoning)"));
+        }
+    }
+    line
 }
 
 /// One hotkey tooltip: the keybinding alone, styled like the app's tooltips.

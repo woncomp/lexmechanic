@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 /// Fixed height of the session info card. It is also the steady reading-line position, so
 /// the first message — which rests directly below the card — sits on the line at the top
 /// of the document. Adjusting this constant moves the reading line with the card.
-pub const SESSION_CARD_HEIGHT: f32 = 300.;
+pub const SESSION_CARD_HEIGHT: f32 = 330.;
 /// Blank region appended after the last message. It pins the last message's resting
 /// bottom edge to `viewport_height - TRAILING_SPACER_HEIGHT`, which bounds how far the
 /// reading line has to slide at the end of the scroll.
@@ -303,8 +303,10 @@ mod tests {
         assert_eq!(reading_line(px(0.), px(5000.), h), card);
         assert_eq!(reading_line(px(2000.), px(5000.), h), card);
         assert_eq!(reading_line(px(3300.), px(5000.), h), card);
-        // Tail: the line converges to the last message's resting bottom edge.
-        assert_eq!(reading_line(px(4940.), px(5000.), h), h - spacer - px(60.));
+        // Tail: the line rests at the card while its target is above the card's bottom,
+        // then slides to the last message's resting bottom edge.
+        assert_eq!(reading_line(px(4940.), px(5000.), h), card);
+        assert_eq!(reading_line(px(4990.), px(5000.), h), h - spacer - px(10.));
         assert_eq!(reading_line(px(5000.), px(5000.), h), h - spacer);
         // Short panes clamp the tail slide to the card height.
         assert_eq!(reading_line(px(50.), px(100.), px(300.)), card);
@@ -327,6 +329,7 @@ mod tests {
                 native_id: native.to_owned(),
                 attachment_names: Vec::new(),
                 model: None,
+                usage: None,
             },
             native_id: native.to_owned(),
             parts: (0..parts)
