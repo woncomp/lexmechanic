@@ -1774,129 +1774,155 @@ impl Workbench {
             .overflow_hidden()
             .border_b_1()
             .border_color(border)
+            // The body fills the card and clips its own overflow, so the transcript
+            // path below stays pinned and visible at the foot of the card region.
             .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .justify_between()
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
                     .gap_2()
                     .child(
                         h_flex()
-                            .items_center()
+                            .flex_shrink_0()
+                            .justify_between()
                             .gap_2()
-                            .children(agent_icon.map(|path| {
-                                img(crate::assets::icon_source(path, 18.))
-                                    .size(px(18.))
-                                    .object_fit(ObjectFit::Contain)
-                            }))
                             .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(SelectableText::new("session-card-agent", agent_name)),
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .children(agent_icon.map(|path| {
+                                        img(crate::assets::icon_source(path, 18.))
+                                            .size(px(18.))
+                                            .object_fit(ObjectFit::Contain)
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(SelectableText::new(
+                                                "session-card-agent",
+                                                agent_name,
+                                            )),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(muted).child(
+                                            SelectableText::new(
+                                                "session-card-native-id",
+                                                native_id,
+                                            ),
+                                        ),
+                                    ),
                             )
                             .child(
-                                div().text_xs().text_color(muted).child(SelectableText::new(
-                                    "session-card-native-id",
-                                    native_id,
-                                )),
+                                h_flex().gap_2().child(
+                                    Button::new("export")
+                                        .ghost()
+                                        .small()
+                                        .label("Export Markdown")
+                                        .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                                ),
                             ),
                     )
                     .child(
-                        h_flex().gap_2().child(
-                            Button::new("export")
-                                .ghost()
-                                .small()
-                                .label("Export Markdown")
-                                .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-                        ),
+                        div()
+                            .flex_shrink_0()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .line_clamp(2)
+                            .child(SelectableText::new("session-card-title", title)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w_full()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(SelectableText::new("session-card-workspace", workspace)),
+                    )
+                    .when_some(content_error, |body, error| {
+                        body.child(
+                            div().flex_shrink_0().text_sm().text_color(warning).child(
+                                SelectableText::new(
+                                    "session-card-content-error",
+                                    format!("Content error · {error}"),
+                                ),
+                            ),
+                        )
+                    })
+                    .when_some(excluded_note, |body, note| {
+                        body.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_sm()
+                                .text_color(warning)
+                                .child(SelectableText::new("session-card-excluded", note)),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_x_6()
+                            .gap_y_2()
+                            .content_start()
+                            .child(stat_chip(
+                                "Messages",
+                                format!(
+                                    "{message_count} · {user_count} user / {assistant_count} assistant"
+                                ),
+                            ))
+                            .child(stat_chip(
+                                "Duration",
+                                duration.unwrap_or_else(|| "Unknown".into()),
+                            ))
+                            .child(stat_chip("Bookmarks", bookmark_count.to_string())),
+                    )
+                    // Session consumption, from the driver's own totals or the indexed spans.
+                    // Chips only appear for figures the driver records, so other agents add none.
+                    .when_some(session.usage.as_ref(), |body, usage| {
+                        let mut row =
+                            h_flex().flex_wrap().gap_x_6().gap_y_2().content_start();
+                        if let Some(input) = usage.tokens.input {
+                            row = row.child(stat_chip("Input", compact_tokens(input)));
+                        }
+                        if let Some(cached) = usage.tokens.input_cached {
+                            row = row.child(stat_chip("Cached", compact_tokens(cached)));
+                        }
+                        if let Some(output) = usage.tokens.output {
+                            row = row.child(stat_chip("Output", compact_tokens(output)));
+                        }
+                        if let Some(reasoning) = usage.tokens.output_reasoning {
+                            row = row.child(stat_chip("Reasoning", compact_tokens(reasoning)));
+                        }
+                        if let Some(aiu) = usage.aiu {
+                            row = row.child(stat_chip("nAIU", compact_tokens(aiu)));
+                        }
+                        if let Some(premium) = usage.premium_requests {
+                            row = row.child(stat_chip("Premium requests", premium.to_string()));
+                        }
+                        body.child(row)
+                    })
+                    // Created / last-activity timestamps and the on-disk size close the
+                    // body, just above the transcript path pinned to the foot of the card.
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_x_6()
+                            .gap_y_2()
+                            .content_start()
+                            .child(stat_chip(
+                                "Created",
+                                created.unwrap_or_else(|| "Unknown".into()),
+                            ))
+                            .child(stat_chip(
+                                "Last activity",
+                                latest.unwrap_or_else(|| "Unknown".into()),
+                            ))
+                            .child(stat_chip("Conversation size", total_size)),
                     ),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xl()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_clamp(2)
-                    .child(SelectableText::new("session-card-title", title)),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(SelectableText::new("session-card-workspace", workspace)),
-            )
-            .when_some(content_error, |card, error| {
-                card.child(div().flex_shrink_0().text_sm().text_color(warning).child(
-                    SelectableText::new(
-                        "session-card-content-error",
-                        format!("Content error · {error}"),
-                    ),
-                ))
-            })
-            .when_some(excluded_note, |card, note| {
-                card.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .text_color(warning)
-                        .child(SelectableText::new("session-card-excluded", note)),
-                )
-            })
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_x_6()
-                    .gap_y_2()
-                    .content_start()
-                    .child(stat_chip(
-                        "Messages",
-                        format!(
-                            "{message_count} · {user_count} user / {assistant_count} assistant"
-                        ),
-                    ))
-                    .child(stat_chip(
-                        "Duration",
-                        duration.unwrap_or_else(|| "Unknown".into()),
-                    ))
-                    .child(stat_chip(
-                        "Created",
-                        created.unwrap_or_else(|| "Unknown".into()),
-                    ))
-                    .child(stat_chip(
-                        "Last activity",
-                        latest.unwrap_or_else(|| "Unknown".into()),
-                    ))
-                    .child(stat_chip("Conversation size", total_size))
-                    .child(stat_chip("Bookmarks", bookmark_count.to_string())),
-            )
-            // Session consumption, from the driver's own totals or the indexed spans.
-            // Chips only appear for figures the driver records, so other agents add none.
-            .when_some(session.usage.as_ref(), |card, usage| {
-                let mut row = h_flex().flex_wrap().gap_x_6().gap_y_2().content_start();
-                if let Some(input) = usage.tokens.input {
-                    row = row.child(stat_chip("Input", compact_tokens(input)));
-                }
-                if let Some(cached) = usage.tokens.input_cached {
-                    row = row.child(stat_chip("Cached", compact_tokens(cached)));
-                }
-                if let Some(output) = usage.tokens.output {
-                    row = row.child(stat_chip("Output", compact_tokens(output)));
-                }
-                if let Some(reasoning) = usage.tokens.output_reasoning {
-                    row = row.child(stat_chip("Reasoning", compact_tokens(reasoning)));
-                }
-                if let Some(aiu) = usage.aiu {
-                    row = row.child(stat_chip("nAIU", compact_tokens(aiu)));
-                }
-                if let Some(premium) = usage.premium_requests {
-                    row = row.child(stat_chip("Premium requests", premium.to_string()));
-                }
-                card.child(row)
-            })
             .child(
                 div()
                     .flex_shrink_0()
