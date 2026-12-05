@@ -1,5 +1,7 @@
 use crate::{
-    document::{CachedChunk, Document},
+    document::{
+        CachedChunk, Document, DocumentRow, SESSION_CARD_HEIGHT, TRAILING_SPACER_HEIGHT,
+    },
     persistence::{Bookmark, ReadingPosition, Settings},
     runtime::SEARCH_HIT_LIMIT,
     runtime::{Event, Runtime},
@@ -691,6 +693,8 @@ impl Workbench {
                         document.collapsed = position.collapsed.iter().cloned().collect();
                     }
                     if append_only && !was_loading {
+                        // New rows slot in before the trailing spacer row.
+                        let mut insert_at = old_rows.saturating_sub(1);
                         for (index, message) in
                             document.messages.iter().enumerate().skip(old_messages)
                         {
@@ -700,15 +704,17 @@ impl Workbench {
                                 message.parts.len()
                             };
                             for part in 0..count {
-                                document.rows.push(crate::document::DocumentRow {
-                                    message: index,
-                                    part,
-                                });
+                                document.rows.insert(
+                                    insert_at,
+                                    DocumentRow::Message { message: index, part },
+                                );
+                                insert_at += 1;
                             }
                         }
-                        document
-                            .list
-                            .splice(old_rows..old_rows, document.rows.len() - old_rows);
+                        document.list.splice(
+                            old_rows.saturating_sub(1)..old_rows.saturating_sub(1),
+                            document.rows.len() - old_rows,
+                        );
                     } else {
                         document.rebuild();
                     }
@@ -720,11 +726,12 @@ impl Workbench {
                             .position(|message| message.native_id == position.message_id)
                     {
                         document.jump(index);
-                        if let Some(row_index) = document
-                            .rows
-                            .iter()
-                            .position(|row| row.message == index && row.part == position.block)
-                        {
+                        if let Some(row_index) = document.rows.iter().position(
+                            |row| {
+                                matches!(row, DocumentRow::Message { message, part }
+                                    if *message == index && *part == position.block)
+                            },
+                        ) {
                             document.list.scroll_to(ListOffset {
                                 item_ix: row_index,
                                 offset_in_item: px(position.offset),
@@ -806,8 +813,15 @@ impl Workbench {
                                 source_prefix,
                             },
                         );
-                        if let Some(index) = document.rows.iter().position(|row| {
-                            document.messages[row.message].info.rowid == rowid && row.part == part
+                        if let Some(index) = document.rows.iter().position(|row| match row {
+                            DocumentRow::Message {
+                                message,
+                                part: row_part,
+                            } => {
+                                document.messages[*message].info.rowid == rowid
+                                    && *row_part == part
+                            }
+                            _ => false,
                         }) {
                             document.list.splice(index..index + 1, 1);
                         }
@@ -899,12 +913,15 @@ impl Workbench {
     fn save_position(&mut self) {
         if let Some(document) = &self.document {
             let offset = document.list.logical_scroll_top();
-            if let Some(row) = document.rows.get(offset.item_ix) {
+            // The card and spacer rows are not reading positions; keep the last real one.
+            if let Some(DocumentRow::Message { message, part }) =
+                document.rows.get(offset.item_ix).copied()
+            {
                 self.settings.positions.insert(
                     document.key.clone(),
                     ReadingPosition {
-                        message_id: document.messages[row.message].native_id.clone(),
-                        block: row.part,
+                        message_id: document.messages[message].native_id.clone(),
+                        block: part,
                         offset: offset.offset_in_item.into(),
                         collapsed: document.collapsed.iter().cloned().collect(),
                     },
@@ -1241,16 +1258,12 @@ impl Workbench {
                 .position(|range| range.contains(&offset) || range.start == offset)
                 .unwrap_or_default();
             document.rebuild();
-            if let Some(index) = document
-                .rows
-                .iter()
-                .position(|row| row.message == ordinal && row.part == part)
-            {
+            if let Some(index) = document.rows.iter().position(|row| {
+                matches!(row, DocumentRow::Message { message, part: row_part }
+                    if *message == ordinal && *row_part == part)
+            }) {
                 document.current = ordinal;
-                document.list.scroll_to(ListOffset {
-                    item_ix: index,
-                    offset_in_item: px(0.),
-                });
+                document.align_row(index);
                 document.follow_current();
                 document.reveal = Some((
                     document.messages[ordinal].info.rowid,
@@ -1457,6 +1470,218 @@ impl Workbench {
         .detach();
     }
 
+    fn render_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(row) = self
+            .document
+            .as_ref()
+            .and_then(|document| document.rows.get(index))
+            .copied()
+        else {
+            return div().into_any_element();
+        };
+        match row {
+            DocumentRow::Card => self.render_session_card(cx),
+            DocumentRow::Spacer => div().h(px(TRAILING_SPACER_HEIGHT)).into_any_element(),
+            DocumentRow::Message { .. } => self.render_message(index, window, cx),
+        }
+    }
+
+    /// Cover card shown as the first row of the message list. It scrolls away with the
+    /// content and gathers everything known about the session in one place.
+    fn render_session_card(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(key) = self.tabs.active.clone() else {
+            return div().into_any_element();
+        };
+        let Some(session) = self.sessions.get(&key).cloned() else {
+            return div().into_any_element();
+        };
+        let (message_count, user_count, assistant_count, total_bytes) = self
+            .document
+            .as_ref()
+            .map_or((0, 0, 0, 0), |document| {
+                (
+                    document.messages.len(),
+                    document.user_count,
+                    document.assistant_count,
+                    document.total_bytes,
+                )
+            });
+        let bookmark_count = self
+            .settings
+            .bookmarks
+            .iter()
+            .filter(|bookmark| bookmark.session == key)
+            .count();
+
+        let agent = session.candidate.key.agent.clone();
+        let agent_name = lexmechanic_core::agents::agent_name(&agent).to_owned();
+        let agent_icon = crate::assets::agent_icon(&agent, cx.theme().is_dark());
+        let native_id = session.candidate.key.native.clone();
+        let title = session.name.clone();
+        let workspace = session.workspace.clone().unwrap_or_else(|| "Unknown workspace".into());
+        let workspace = if session.available {
+            workspace
+        } else {
+            format!("{workspace} · source unavailable (cached)")
+        };
+        let content_error = session.content_error.clone();
+        let events_path = session.candidate.events_path.display().to_string();
+        let created = session.created.value().map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        });
+        let latest = session.latest.value().map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        });
+        let duration = session.created.value().zip(session.latest.value()).map(|(start, end)| {
+            let minutes = (end - start).num_minutes().max(0);
+            let days = minutes / (24 * 60);
+            let hours = (minutes / 60) % 24;
+            let minutes = minutes % 60;
+            match (days, hours, minutes) {
+                (0, 0, m) => format!("{m} min"),
+                (0, h, m) => format!("{h} h {m} min"),
+                (d, h, m) => format!("{d} d {h} h {m} min"),
+            }
+        });
+        let total_size = {
+            let bytes = total_bytes as f64;
+            if bytes >= 1024. * 1024. {
+                format!("{:.1} MB", bytes / (1024. * 1024.))
+            } else if bytes >= 1024. {
+                format!("{:.1} KB", bytes / 1024.)
+            } else {
+                format!("{bytes} B")
+            }
+        };
+
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let warning = cx.theme().warning;
+        let stat_chip = |label: &str, value: String| {
+            h_flex()
+                .flex_shrink_0()
+                .items_baseline()
+                .gap_1()
+                .child(div().text_xs().text_color(muted).child(label.to_owned()))
+                .child(div().text_sm().child(value))
+        };
+
+        v_flex()
+            .w_full()
+            .h(px(SESSION_CARD_HEIGHT))
+            .p_5()
+            .gap_2()
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .children(agent_icon.map(|path| {
+                                img(crate::assets::icon_source(path, 18.))
+                                    .size(px(18.))
+                                    .object_fit(ObjectFit::Contain)
+                            }))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(agent_name),
+                            )
+                            .child(div().text_xs().text_color(muted).child(native_id)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("export")
+                                    .ghost()
+                                    .small()
+                                    .label("Export Markdown")
+                                    .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_clamp(2)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(workspace),
+            )
+            .when_some(content_error, |card, error| {
+                card.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .text_color(warning)
+                        .child(format!("Content error · {error}")),
+                )
+            })
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_6()
+                    .gap_y_2()
+                    .content_start()
+                    .child(stat_chip(
+                        "Messages",
+                        format!("{message_count} · {user_count} user / {assistant_count} assistant"),
+                    ))
+                    .child(stat_chip(
+                        "Duration",
+                        duration.unwrap_or_else(|| "Unknown".into()),
+                    ))
+                    .child(stat_chip(
+                        "Created",
+                        created.unwrap_or_else(|| "Unknown".into()),
+                    ))
+                    .child(stat_chip(
+                        "Last activity",
+                        latest.unwrap_or_else(|| "Unknown".into()),
+                    ))
+                    .child(stat_chip("Conversation size", total_size))
+                    .child(stat_chip("Bookmarks", bookmark_count.to_string())),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("Transcript · {events_path}")),
+            )
+            .into_any_element()
+    }
+
     fn render_message(
         &mut self,
         index: usize,
@@ -1466,12 +1691,13 @@ impl Workbench {
         let Some(document) = &mut self.document else {
             return div().into_any_element();
         };
-        let Some(row) = document.rows.get(index).copied() else {
+        let Some(DocumentRow::Message { message: message_index, part }) =
+            document.rows.get(index).copied()
+        else {
             return div().into_any_element();
         };
-        let message = &document.messages[row.message];
+        let message = &document.messages[message_index];
         let rowid = message.info.rowid;
-        let part = row.part;
         let native_id = message.native_id.clone();
         let session_key = document.key.clone();
         let bookmarked =
@@ -1489,7 +1715,7 @@ impl Workbench {
         let role = message.info.role;
         let label = format!(
             "#{}  {}     {}",
-            row.message + 1,
+            message_index + 1,
             role.label(),
             message
                 .info
@@ -1504,7 +1730,7 @@ impl Workbench {
         let range = message.parts[part].clone();
         let segmented = message.parts.len() > 1;
         let last_part = collapsed || part + 1 == message.parts.len();
-        let reading = row.message == document.current;
+        let reading = message_index == document.current;
         let attachments = message.attachment_names.clone();
         let preview = message.info.preview.clone();
         document.tick += 1;
@@ -1648,7 +1874,7 @@ impl Workbench {
                                             Bookmark {
                                                 session: session_key.clone(),
                                                 message_id: bookmark_native_id.clone(),
-                                                ordinal: row.message,
+                                                ordinal: message_index,
                                                 role,
                                                 preview: bookmark_preview.clone(),
                                             },
@@ -1706,6 +1932,7 @@ impl Workbench {
             return self.render_logs(cx);
         }
         if let Some(document) = &mut self.document {
+            document.apply_pending_align();
             document.sync_current_from_scroll();
         }
         let Some(document) = &self.document else {
@@ -1769,7 +1996,7 @@ impl Workbench {
         let message_count = document.messages.len();
         let owner = cx.entity();
         let body = list(list_state, move |index, window, cx| {
-            owner.update(cx, |this, cx| this.render_message(index, window, cx))
+            owner.update(cx, |this, cx| this.render_row(index, window, cx))
         })
         .size_full();
         let nav = (message_count > 0).then(|| self.render_message_rail(cx));
@@ -1778,91 +2005,6 @@ impl Workbench {
             .min_h_0()
             .key_context("ReaderDocument")
             .track_focus(&self.doc_focus)
-            .child(
-                h_flex()
-                    .px_4()
-                    .py_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .text_sm()
-                            .child(
-                                self.tabs
-                                    .active
-                                    .as_ref()
-                                    .and_then(|key| self.sessions.get(key))
-                                    .map(|session| {
-                                        let workspace = session
-                                            .workspace
-                                            .as_deref()
-                                            .unwrap_or("Unknown workspace");
-                                        if session.available {
-                                            workspace.to_owned()
-                                        } else {
-                                            format!("{workspace} · source unavailable (cached)")
-                                        }
-                                    })
-                                    .unwrap_or_else(|| "Unknown workspace".into()),
-                            ),
-                    )
-                    .child(
-                        Button::new("info")
-                            .ghost()
-                            .small()
-                            .label("Info")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(session) = this
-                                    .tabs
-                                    .active
-                                    .as_ref()
-                                    .and_then(|key| this.sessions.get(key))
-                                {
-                                    this.status = format!(
-                                        "{} · {} · {}",
-                                        session.candidate.key.agent,
-                                        session.candidate.key.native,
-                                        session.candidate.events_path.display()
-                                    );
-                                    this.diagnostics.push(this.status.clone());
-                                    this.open_logs(cx);
-                                } else {
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .when(
-                        self.tabs.items.iter().any(|tab| {
-                            Some(&tab.key) == self.tabs.active.as_ref() && !tab.permanent
-                        }),
-                        |row| {
-                            row.child(
-                                Button::new("keep-tab")
-                                    .ghost()
-                                    .small()
-                                    .label("Keep tab")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(key) = &this.tabs.active {
-                                            this.tabs.keep(key.clone().as_str());
-                                        }
-                                        this.save_due = Some(Instant::now());
-                                        cx.notify();
-                                    })),
-                            )
-                        },
-                    )
-                    .child(
-                        Button::new("export")
-                            .ghost()
-                            .small()
-                            .label("Export Markdown")
-                            .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-                    ),
-            )
             .when(self.find_visible, |view| {
                 view.child(
                     h_flex()
