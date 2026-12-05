@@ -1158,7 +1158,12 @@ impl Workbench {
                 this.search_input
                     .update(cx, |input, cx| input.focus(window, cx));
             }
-            SidebarRegion::Bookmarks => {}
+            SidebarRegion::Bookmarks => {
+                // The bookmarks list has no focusable root of its own. Without a
+                // target the previously focused table or search input dangles
+                // once it unmounts, and every key binding loses its key context.
+                this.doc_focus.focus(window, cx);
+            }
         });
         cx.notify();
     }
