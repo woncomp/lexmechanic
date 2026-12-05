@@ -129,11 +129,34 @@ enum SourceKind {
     ClaudeDesktop,
 }
 
+/// Icon shown on a tab. Agent artwork carries fixed brand colors and renders
+/// through `img()`; the Settings gear is a themed component icon.
+#[derive(Clone, Copy)]
+enum TabIcon {
+    Agent(&'static str),
+    Settings,
+}
+
+impl TabIcon {
+    fn element(self) -> AnyElement {
+        match self {
+            TabIcon::Agent(path) => img(crate::assets::icon_source(path, 14.))
+                .size(px(14.))
+                .flex_shrink_0()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            TabIcon::Settings => Icon::new(IconName::Settings)
+                .size(px(14.))
+                .into_any_element(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct DraggedTab {
     key: String,
     title: String,
-    icon: Option<&'static str>,
+    icon: Option<TabIcon>,
 }
 
 impl Render for DraggedTab {
@@ -148,12 +171,7 @@ impl Render for DraggedTab {
             .shadow_md()
             .text_sm()
             .text_color(cx.theme().tab_active_foreground)
-            .children(self.icon.map(|path| {
-                img(crate::assets::icon_source(path, 14.))
-                    .size(px(14.))
-                    .flex_shrink_0()
-                    .object_fit(ObjectFit::Contain)
-            }))
+            .children(self.icon.map(TabIcon::element))
             .child(
                 div()
                     .max_w(px(190.))
@@ -2517,12 +2535,16 @@ impl Workbench {
                 let active = active_index == Some(index);
                 let permanent = tab.permanent;
                 let group = SharedString::from(format!("tab-group-{key}"));
-                // Tabs map to sessions by key; Settings and Logs have no session and no icon.
-                let agent_icon = self
-                    .sessions
-                    .get(&key)
-                    .map(|session| session.candidate.key.agent.clone())
-                    .and_then(|agent| crate::assets::agent_icon(&agent, cx.theme().is_dark()));
+                // Tabs map to sessions by key; Settings shows a gear and Logs has no icon.
+                let tab_icon = if key == SETTINGS_TAB {
+                    Some(TabIcon::Settings)
+                } else {
+                    self.sessions
+                        .get(&key)
+                        .map(|session| session.candidate.key.agent.clone())
+                        .and_then(|agent| crate::assets::agent_icon(&agent, cx.theme().is_dark()))
+                        .map(TabIcon::Agent)
+                };
                 let (text_color, background) = if active {
                     (cx.theme().tab_active_foreground, cx.theme().tab_active)
                 } else {
@@ -2578,12 +2600,7 @@ impl Workbench {
                             .pr_1()
                             .gap_1()
                             .text_color(text_color)
-                            .children(agent_icon.map(|path| {
-                                img(crate::assets::icon_source(path, 14.))
-                                    .size(px(14.))
-                                    .flex_shrink_0()
-                                    .object_fit(ObjectFit::Contain)
-                            }))
+                            .children(tab_icon.map(TabIcon::element))
                             .child(
                                 div()
                                     .max_w(px(190.))
@@ -2630,7 +2647,7 @@ impl Workbench {
                         DraggedTab {
                             key: tab.key.clone(),
                             title: tab.title.clone(),
-                            icon: agent_icon,
+                            icon: tab_icon,
                         },
                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
