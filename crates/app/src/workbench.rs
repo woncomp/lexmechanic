@@ -132,6 +132,7 @@ enum SourceKind {
 struct DraggedTab {
     key: String,
     title: String,
+    icon: Option<&'static str>,
 }
 
 impl Render for DraggedTab {
@@ -139,12 +140,19 @@ impl Render for DraggedTab {
         h_flex()
             .h(TAB_HEIGHT)
             .px_3()
+            .gap_1()
             .bg(cx.theme().tab_active)
             .border_1()
             .border_color(cx.theme().border)
             .shadow_md()
             .text_sm()
             .text_color(cx.theme().tab_active_foreground)
+            .children(self.icon.map(|path| {
+                img(crate::assets::icon_source(path, 14.))
+                    .size(px(14.))
+                    .flex_shrink_0()
+                    .object_fit(ObjectFit::Contain)
+            }))
             .child(
                 div()
                     .max_w(px(190.))
@@ -2472,6 +2480,12 @@ impl Workbench {
                 let active = active_index == Some(index);
                 let permanent = tab.permanent;
                 let group = SharedString::from(format!("tab-group-{key}"));
+                // Tabs map to sessions by key; Settings and Logs have no session and no icon.
+                let agent_icon = self
+                    .sessions
+                    .get(&key)
+                    .map(|session| session.candidate.key.agent.clone())
+                    .and_then(|agent| crate::assets::agent_icon(&agent, cx.theme().is_dark()));
                 let (text_color, background) = if active {
                     (cx.theme().tab_active_foreground, cx.theme().tab_active)
                 } else {
@@ -2527,6 +2541,12 @@ impl Workbench {
                             .pr_1()
                             .gap_1()
                             .text_color(text_color)
+                            .children(agent_icon.map(|path| {
+                                img(crate::assets::icon_source(path, 14.))
+                                    .size(px(14.))
+                                    .flex_shrink_0()
+                                    .object_fit(ObjectFit::Contain)
+                            }))
                             .child(
                                 div()
                                     .max_w(px(190.))
@@ -2573,6 +2593,7 @@ impl Workbench {
                         DraggedTab {
                             key: tab.key.clone(),
                             title: tab.title.clone(),
+                            icon: agent_icon,
                         },
                         |drag, _, _, cx| cx.new(|_| drag.clone()),
                     )
