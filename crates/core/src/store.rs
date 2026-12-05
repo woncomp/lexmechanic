@@ -16,8 +16,8 @@ use std::{
     time::Duration,
 };
 
-const SCHEMA_VERSION: i64 = 3;
-const PARSER_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 4;
+const PARSER_VERSION: i64 = 2;
 
 pub struct Store {
     pub(crate) connection: Connection,
@@ -33,6 +33,7 @@ pub struct MessageInfo {
     pub preview: String,
     pub native_id: String,
     pub attachment_names: Vec<String>,
+    pub model: Option<MessageModel>,
 }
 
 impl Store {
@@ -64,6 +65,7 @@ impl Store {
                     role TEXT NOT NULL, time TEXT NOT NULL,
                     body TEXT NOT NULL, folded TEXT NOT NULL, attachments TEXT NOT NULL,
                     start INTEGER NOT NULL, end INTEGER NOT NULL,
+                    model TEXT, effort TEXT,
                     UNIQUE(session, start)
                 );
                 CREATE INDEX message_session ON messages(session, ordinal);
@@ -82,10 +84,11 @@ impl Store {
                     cursor INTEGER NOT NULL, prefix BLOB NOT NULL, boundary BLOB NOT NULL,
                     parser INTEGER NOT NULL
                 );
-                PRAGMA user_version=2;
+                PRAGMA user_version=4;
                 COMMIT;",
             )?;
         }
+        let mut version = version;
         if version == 1 {
             connection.execute_batch(
                 "BEGIN;
@@ -113,6 +116,7 @@ impl Store {
                 END;
                 PRAGMA user_version=2; COMMIT;",
             )?;
+            version = 2;
         }
         // Session summaries persisted before `assistant_messages` existed count from their
         // indexed messages; later counts are recomputed when indexing reaches the end.
@@ -123,6 +127,17 @@ impl Store {
                     (SELECT COUNT(*) FROM messages
                      WHERE messages.session=sessions.id AND messages.role='Assistant'));
                 PRAGMA user_version=3; COMMIT;",
+            )?;
+            version = 3;
+        }
+        // Model extraction arrives with a parser version bump, so old message rows are dropped
+        // and re-read; the columns only keep the row shape in step between writer and reader.
+        if version == 3 {
+            connection.execute_batch(
+                "BEGIN;
+                ALTER TABLE messages ADD COLUMN model TEXT;
+                ALTER TABLE messages ADD COLUMN effort TEXT;
+                PRAGMA user_version=4; COMMIT;",
             )?;
         }
         Ok(Self { connection })
@@ -235,13 +250,13 @@ impl Store {
         target.upsert_session(&session)?;
         let tx = target.connection.transaction()?;
         let mut statement = self.connection.prepare(
-            "SELECT id,ordinal,event_id,role,time,body,folded,attachments,start,end
+            "SELECT id,ordinal,event_id,role,time,body,folded,attachments,start,end,model,effort
              FROM messages WHERE session=?1 ORDER BY ordinal",
         )?;
         let mut rows = statement.query([key])?;
         let mut insert = tx.prepare(
-            "INSERT INTO messages(id,session,ordinal,event_id,role,time,body,folded,attachments,start,end)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)")?;
+            "INSERT INTO messages(id,session,ordinal,event_id,role,time,body,folded,attachments,start,end,model,effort)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)")?;
         while let Some(row) = rows.next()? {
             cancel.check()?;
             insert.execute(params![
@@ -255,7 +270,9 @@ impl Store {
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, i64>(8)?,
-                row.get::<_, i64>(9)?
+                row.get::<_, i64>(9)?,
+                row.get::<_, Option<String>>(10)?,
+                row.get::<_, Option<String>>(11)?
             ])?;
         }
         drop(insert);
@@ -305,6 +322,21 @@ impl Store {
         tx.execute("DELETE FROM sessions WHERE id=?1", [&previous])?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Whether the session's indexed messages were written by the current parser version.
+    /// Fast paths must not serve rows that a parser change (e.g. model extraction) invalidated;
+    /// `resume_cursor` is what drops them, so bypassing it keeps stale rows alive.
+    pub fn parser_is_current(&self, key: &str) -> Result<bool> {
+        let parser: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT parser FROM checkpoints WHERE session=?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(parser == Some(PARSER_VERSION))
     }
 
     /// Validates both the initial bytes and the committed boundary before resuming.
@@ -383,7 +415,7 @@ impl Store {
         for message in &batch.messages {
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO messages(session,ordinal,event_id,role,time,body,folded,
-                    attachments,start,end) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    attachments,start,end,model,effort) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                 params![
                     key,
                     ordinal,
@@ -394,7 +426,9 @@ impl Store {
                     normalize(&message.content),
                     serde_json::to_string(&message.attachments)?,
                     i64::try_from(message.offset)?,
-                    i64::try_from(message.end)?
+                    i64::try_from(message.end)?,
+                    message.model.as_ref().map(|model| model.name.as_str()),
+                    message.model.as_ref().and_then(|model| model.effort.as_deref()),
                 ],
             )?;
             if inserted > 0 {
@@ -461,7 +495,7 @@ impl Store {
 
     pub fn message_infos(&self, key: &str) -> Result<Vec<MessageInfo>> {
         let mut statement = self.connection.prepare(
-            "SELECT id,ordinal,role,time,length(CAST(body AS BLOB)),substr(body,1,100),event_id,attachments
+            "SELECT id,ordinal,role,time,length(CAST(body AS BLOB)),substr(body,1,100),event_id,attachments,model,effort
              FROM messages WHERE session=?1 ORDER BY ordinal")?;
         let rows = statement.query_map([key], |row| {
             Ok((
@@ -473,10 +507,13 @@ impl Store {
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
             ))
         })?;
         rows.map(|row| {
-            let (rowid, ordinal, role, time, bytes, preview, native_id, attachments) = row?;
+            let (rowid, ordinal, role, time, bytes, preview, native_id, attachments, model, effort) =
+                row?;
             let attachments: Vec<serde_json::Value> = serde_json::from_str(&attachments)?;
             let attachment_names = attachments
                 .iter()
@@ -498,27 +535,32 @@ impl Store {
                 preview,
                 native_id,
                 attachment_names,
+                model: read_model(model, effort),
             })
         })
         .collect()
     }
 
     pub fn message(&self, rowid: i64) -> Result<Message> {
-        let (id, role, time, content, attachments, offset, end) = self.connection.query_row(
-            "SELECT event_id,role,time,body,attachments,start,end FROM messages WHERE id=?1",
-            [rowid],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    read_u64(row, 5)?,
-                    read_u64(row, 6)?,
-                ))
-            },
-        )?;
+        let (id, role, time, content, attachments, offset, end, model, effort) =
+            self.connection.query_row(
+                "SELECT event_id,role,time,body,attachments,start,end,model,effort
+                 FROM messages WHERE id=?1",
+                [rowid],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        read_u64(row, 5)?,
+                        read_u64(row, 6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                    ))
+                },
+            )?;
         Ok(Message {
             id,
             role: parse_role(&role)?,
@@ -527,6 +569,7 @@ impl Store {
             attachments: serde_json::from_str(&attachments)?,
             offset,
             end,
+            model: read_model(model, effort),
         })
     }
 
@@ -839,6 +882,15 @@ fn parse_role(value: &str) -> Result<Role> {
         "Assistant" => Ok(Role::Assistant),
         _ => anyhow::bail!("Unknown indexed message role"),
     }
+}
+
+/// The persisted model columns as a [`MessageModel`]; blank cells mean the message has none.
+fn read_model(name: Option<String>, effort: Option<String>) -> Option<MessageModel> {
+    let name = name.filter(|name| !name.trim().is_empty())?;
+    Some(MessageModel {
+        name,
+        effort: effort.filter(|effort| !effort.trim().is_empty()),
+    })
 }
 
 fn read_u64(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {

@@ -326,6 +326,7 @@ mod tests {
                 preview: "preview".into(),
                 native_id: native.to_owned(),
                 attachment_names: Vec::new(),
+                model: None,
             },
             native_id: native.to_owned(),
             parts: (0..parts)

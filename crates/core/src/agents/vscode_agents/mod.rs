@@ -376,11 +376,32 @@ impl AgentAdapter for VsCodeAgents {
         match self.driver {
             Driver::Copilot => copilot_cli::read_log(candidate, cursor, budget, cancel),
             Driver::Claude => {
-                jsonl::read_batch::<ClaudeTranscript>(candidate, &[], cursor, budget, cancel)
+                jsonl::read_batch::<ClaudeTranscript>(
+                    candidate,
+                    &[],
+                    cursor,
+                    budget,
+                    cancel,
+                    &mut (),
+                )
             }
             Driver::Codex => {
                 let base = self.base(&candidate.events_path)?;
-                jsonl::read_batch::<Rollout>(candidate, &base, cursor, budget, cancel)
+                let mut state = self.codex.turn_state(&candidate.events_path, cursor)?;
+                let batch = jsonl::read_batch::<Rollout>(
+                    candidate,
+                    &base,
+                    cursor,
+                    budget,
+                    cancel,
+                    &mut state,
+                );
+                // The state now stands at the batch's end cursor, seeding the next resumed read.
+                if let Ok(batch) = &batch {
+                    self.codex
+                        .keep_turn_state(&candidate.events_path, batch.cursor, &state);
+                }
+                batch
             }
         }
     }

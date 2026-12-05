@@ -278,7 +278,7 @@ impl AgentAdapter for ClaudeDesktop {
         budget: usize,
         cancel: &Cancellation,
     ) -> Result<ReadBatch> {
-        jsonl::read_batch::<ClaudeTranscript>(candidate, &[], cursor, budget, cancel)
+        jsonl::read_batch::<ClaudeTranscript>(candidate, &[], cursor, budget, cancel, &mut ())
     }
 
     fn original_message(&self, candidate: &Candidate, cached: &Message) -> Result<String> {

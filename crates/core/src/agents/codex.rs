@@ -73,8 +73,42 @@ fn item(record: &Value) -> Option<(Role, String, Vec<Value>)> {
     Some((role, text.join("\n\n"), attachments))
 }
 
+/// The model a `turn_context` record puts into effect for its turn. The reasoning effort lives
+/// in the collaboration mode settings; older rollouts may carry neither field.
+fn turn_model(record: &Value) -> Option<MessageModel> {
+    let payload = record.get("payload")?;
+    let name = payload
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty())?;
+    let effort = payload
+        .pointer("/collaboration_mode/settings/reasoning_effort")
+        .and_then(Value::as_str)
+        .filter(|effort| !effort.trim().is_empty())
+        .map(str::to_owned);
+    Some(MessageModel {
+        name: name.to_owned(),
+        effort,
+    })
+}
+
+/// The model of the rollout turn being read, from its `turn_context` record.
+pub(super) type TurnModel = Option<MessageModel>;
+
 impl Format for Rollout {
-    fn message(record: &Value, offset: u64, end: u64) -> Option<Message> {
+    type State = Option<MessageModel>;
+
+    fn message(
+        record: &Value,
+        offset: u64,
+        end: u64,
+        state: &mut Option<MessageModel>,
+    ) -> Option<Message> {
+        // A turn_context precedes each user turn; its model answers that turn's messages.
+        if record.get("type").and_then(Value::as_str) == Some("turn_context") {
+            *state = turn_model(record);
+            return None;
+        }
         let (role, raw, attachments) = item(record)?;
         let content = visible_content(&raw);
         if content.trim().is_empty() && attachments.is_empty() {
@@ -92,6 +126,7 @@ impl Format for Rollout {
             attachments,
             offset,
             end,
+            model: state.clone(),
         })
     }
 
@@ -100,8 +135,10 @@ impl Format for Rollout {
     }
 
     fn wants(line: &[u8]) -> bool {
-        // Most lines are tool traffic and token counts; only these two kinds are read.
-        contains(line, b"\"item_completed\"") || contains(line, b"\"session_meta\"")
+        // Most lines are tool traffic and token counts; only these three kinds are read.
+        contains(line, b"\"item_completed\"")
+            || contains(line, b"\"session_meta\"")
+            || contains(line, b"\"turn_context\"")
     }
 
     fn header(record: &Value, header: &mut Header) {
@@ -310,6 +347,8 @@ pub(super) struct Files {
     rollouts: Mutex<Option<Arc<Rollouts>>>,
     chains: Mutex<HashMap<PathBuf, Vec<Segment>>>,
     metas: Mutex<HashMap<PathBuf, Arc<Meta>>>,
+    /// The turn model a resumed read continues with, per rollout, and the cursor it is valid at.
+    turn_models: Mutex<HashMap<PathBuf, (u64, TurnModel)>>,
 }
 
 impl Files {
@@ -319,6 +358,7 @@ impl Files {
             rollouts: Mutex::new(None),
             chains: Mutex::new(HashMap::new()),
             metas: Mutex::new(HashMap::new()),
+            turn_models: Mutex::new(HashMap::new()),
         }
     }
 
@@ -374,7 +414,64 @@ impl Files {
             .lock()
             .map_err(|_| anyhow::anyhow!("Codex rollout metadata failed"))?
             .clear();
+        self.turn_models
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Codex rollout metadata failed"))?
+            .clear();
         Ok(rollouts)
+    }
+
+    /// The turn model in effect at `cursor`, for a streaming read that resumes there. Reads of
+    /// one rollout advance a shared state, so a finished batch stores where it left off.
+    pub(super) fn turn_state(&self, rollout: &Path, cursor: u64) -> Result<TurnModel> {
+        if let Some((at, state)) = self
+            .turn_models
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Codex rollout metadata failed"))?
+            .get(rollout)
+            && *at == cursor
+        {
+            return Ok(state.clone());
+        }
+        let state = if cursor == 0 {
+            TurnModel::default()
+        } else {
+            let mut state = TurnModel::default();
+            let file = fs::File::open(rollout)?;
+            anyhow::ensure!(
+                file.metadata()?.len() >= cursor,
+                "Transcript was truncated during this operation; refresh to retry"
+            );
+            let mut reader = BufReader::new(file.take(cursor));
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                if reader.read_until(b'\n', &mut line)? == 0 {
+                    break;
+                }
+                if !contains(&line, b"\"turn_context\"") {
+                    continue;
+                }
+                if let Ok(record) = serde_json::from_slice::<Value>(&line) {
+                    // The same rule the streaming read follows: a turn_context without a model
+                    // leaves the turn unknown rather than carry the previous one forward.
+                    state = turn_model(&record);
+                }
+            }
+            state
+        };
+        self.turn_models
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Codex rollout metadata failed"))?
+            .insert(rollout.to_owned(), (cursor, state.clone()));
+        Ok(state)
+    }
+
+    /// Stores the turn model a finished batch left off with at its end cursor.
+    pub(super) fn keep_turn_state(&self, rollout: &Path, cursor: u64, state: &TurnModel) {
+        if let Ok(mut models) = self.turn_models.lock() {
+            models.insert(rollout.to_owned(), (cursor, state.clone()));
+        }
     }
 
     fn rollouts(&self, rollout: &Path) -> Result<Arc<Rollouts>> {
@@ -667,7 +764,21 @@ impl AgentAdapter for Codex {
         cancel: &Cancellation,
     ) -> Result<ReadBatch> {
         let (base, _) = self.files.base(&candidate.events_path, false)?;
-        jsonl::read_batch::<Rollout>(candidate, &base, cursor, budget, cancel)
+        let mut state = self.files.turn_state(&candidate.events_path, cursor)?;
+        let batch = jsonl::read_batch::<Rollout>(
+            candidate,
+            &base,
+            cursor,
+            budget,
+            cancel,
+            &mut state,
+        );
+        // The state now stands at the batch's end cursor, seeding the next resumed read.
+        if let Ok(batch) = &batch {
+            self.files
+                .keep_turn_state(&candidate.events_path, batch.cursor, &state);
+        }
+        batch
     }
 
     fn original_message(&self, candidate: &Candidate, cached: &Message) -> Result<String> {
@@ -686,7 +797,8 @@ mod tests {
             r#"{"timestamp":"2026-11-20T03:48:05.524Z","ordinal":9,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u","content":[{"type":"text","text":"hello"},{"type":"local_image","path":"C:\\a.png"}]}}}"#,
         )
         .unwrap();
-        let message = Rollout::message(&user, 0, 1).unwrap();
+        let mut state = TurnModel::default();
+        let message = Rollout::message(&user, 0, 1, &mut state).unwrap();
         assert_eq!(
             (message.role, message.content.as_str(), message.id.as_str()),
             (Role::User, "hello", "ordinal-9")
@@ -697,7 +809,12 @@ mod tests {
             r#"{"timestamp":"2026-11-20T03:48:09.686Z","ordinal":12,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"x","phase":"commentary","content":[{"type":"Text","text":"on it"}]}}}"#,
         )
         .unwrap();
-        assert_eq!(Rollout::message(&agent, 0, 1).unwrap().content, "on it");
+        assert_eq!(
+            Rollout::message(&agent, 0, 1, &mut state)
+                .unwrap()
+                .content,
+            "on it"
+        );
 
         for skipped in [
             r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions"}]}}"##,
@@ -705,8 +822,68 @@ mod tests {
             r#"{"type":"event_msg","payload":{"type":"token_count"}}"#,
         ] {
             let record: Value = serde_json::from_str(skipped).unwrap();
-            assert!(Rollout::message(&record, 0, 0).is_none(), "{skipped}");
+            assert!(
+                Rollout::message(&record, 0, 0, &mut state).is_none(),
+                "{skipped}"
+            );
         }
+    }
+
+    #[test]
+    fn turn_contexts_name_the_model_of_the_turn_they_precede() {
+        let turn = |model: &str, effort: &str| {
+            serde_json::from_str::<Value>(&format!(
+                r#"{{"timestamp":"2026-11-20T03:48:05.500Z","ordinal":8,"type":"turn_context","payload":{{"turn_id":"t","model":"{model}","collaboration_mode":{{"mode":"default","settings":{{"model":"{model}","reasoning_effort":"{effort}"}}}}}}}}"#
+            ))
+            .unwrap()
+        };
+        let agent = |text: &str| {
+            serde_json::from_str::<Value>(&format!(
+                r#"{{"timestamp":"2026-11-20T03:48:09.686Z","ordinal":12,"type":"event_msg","payload":{{"type":"item_completed","item":{{"type":"AgentMessage","id":"x","content":[{{"type":"Text","text":"{text}"}}]}}}}}}"#
+            ))
+            .unwrap()
+        };
+        let mut state = TurnModel::default();
+        // Before any turn context, the turn's model is unknown.
+        assert_eq!(Rollout::message(&agent("early"), 0, 1, &mut state).unwrap().model, None);
+        let first = turn("gpt-6-luna", "high");
+        assert!(Rollout::message(&first, 0, 1, &mut state).is_none());
+        let message = Rollout::message(&agent("answered"), 0, 1, &mut state).unwrap();
+        assert_eq!(
+            message.model,
+            Some(MessageModel {
+                name: "gpt-6-luna".into(),
+                effort: Some("high".into()),
+            })
+        );
+        // A later turn replaces the model; a context without a model leaves the turn unknown.
+        let second = turn("gpt-5.4-mini", "low");
+        assert!(Rollout::message(&second, 0, 1, &mut state).is_none());
+        assert_eq!(
+            Rollout::message(&agent("again"), 0, 1, &mut state)
+                .unwrap()
+                .model,
+            Some(MessageModel {
+                name: "gpt-5.4-mini".into(),
+                effort: Some("low".into()),
+            })
+        );
+        state = None;
+        let bare: Value = serde_json::from_str(
+            r#"{"timestamp":"2026-11-20T03:48:20.000Z","ordinal":14,"type":"turn_context","payload":{"turn_id":"t2"}}"#,
+        )
+        .unwrap();
+        assert!(Rollout::message(&bare, 0, 1, &mut state).is_none());
+        assert_eq!(
+            Rollout::message(&agent("last"), 0, 1, &mut state)
+                .unwrap()
+                .model,
+            None
+        );
+        // The raw-line filter admits turn contexts without re-reading tool traffic.
+        assert!(Rollout::wants(br#"{"type":"turn_context","payload":{"model":"m"}}"#));
+        assert!(Rollout::wants(br#"{"type":"event_msg","payload":{"type":"item_completed"}}"#));
+        assert!(!Rollout::wants(br#"{"type":"event_msg","payload":{"type":"token_count"}}"#));
     }
 
     #[test]

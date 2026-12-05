@@ -192,17 +192,22 @@ fn scan_source(
     let mut queue = VecDeque::new();
     for candidate in candidates {
         cancel.check()?;
-        let known = writer
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Index writer failed"))?
-            .session(&candidate.key.storage_key())?;
+        let (known, parser_current) = {
+            let mut store = writer
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Index writer failed"))?;
+            let key = &candidate.key.storage_key();
+            (store.session(key)?, store.parser_is_current(key)?)
+        };
         // Transcript and summary extractor unchanged since it was fully indexed: re-reading
         // the file (summarize and the body batches) cannot produce anything new, and for snapshot
         // transcripts that re-read is the expensive part of the scan. Only metadata
         // that does not come from the transcript file (e.g. the agent's own name for
-        // the session) may have changed.
+        // the session) may have changed. A parser change invalidates the indexed bodies
+        // even when nothing on disk moved, so its version gates this path too.
         if let Some(known) = known.as_ref().filter(|known| {
-            known.candidate.modified_ns == candidate.modified_ns
+            parser_current
+                && known.candidate.modified_ns == candidate.modified_ns
                 && known.candidate.size == candidate.size
                 && known.candidate.file_identity == candidate.file_identity
                 && known.candidate.summary_version == candidate.summary_version
@@ -259,8 +264,11 @@ fn scan_source(
                     )?;
                     continue;
                 }
+                let parser_current =
+                    store.parser_is_current(&candidate.key.storage_key())?;
                 if let Some(mut previous) = previous.filter(|previous| {
-                    previous.candidate.modified_ns == candidate.modified_ns
+                    parser_current
+                        && previous.candidate.modified_ns == candidate.modified_ns
                         && previous.candidate.size == candidate.size
                         && previous.candidate.file_identity == candidate.file_identity
                         && previous.indexed
@@ -429,6 +437,7 @@ pub fn prepare_known(
             && cached.candidate == session.candidate
             && cached.available
             && cached.indexed
+            && store.parser_is_current(&session.candidate.key.storage_key())?
         {
             session = cached;
             return Ok(Vec::new());

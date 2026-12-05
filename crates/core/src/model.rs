@@ -185,6 +185,23 @@ impl Role {
     }
 }
 
+/// The model behind a message, as the transcript records it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageModel {
+    pub name: String,
+    pub effort: Option<String>,
+}
+
+impl MessageModel {
+    /// The display form: `name (effort)`, or just `name`.
+    pub fn label(&self) -> String {
+        match &self.effort {
+            Some(effort) => format!("{} ({})", self.name, effort),
+            None => self.name.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
@@ -194,6 +211,9 @@ pub struct Message {
     pub attachments: Vec<serde_json::Value>,
     pub offset: u64,
     pub end: u64,
+    /// The model that produced this message, when its transcript records one.
+    #[serde(default)]
+    pub model: Option<MessageModel>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

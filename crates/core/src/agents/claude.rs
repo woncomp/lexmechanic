@@ -76,13 +76,27 @@ fn text_blocks(record: &Value) -> Option<(Role, String, Vec<Value>)> {
 
 impl Format for ClaudeTranscript {
     const SUPPORTS_TITLES: bool = true;
+    type State = ();
 
-    fn message(record: &Value, offset: u64, end: u64) -> Option<Message> {
+    fn message(record: &Value, offset: u64, end: u64, _state: &mut ()) -> Option<Message> {
         let (role, raw, attachments) = text_blocks(record)?;
         let content = visible_content(&raw);
         if content.trim().is_empty() && attachments.is_empty() {
             return None;
         }
+        // Assistant rows wrap the raw API message, which names the model that wrote them.
+        let model = if role == Role::Assistant {
+            record
+                .pointer("/message/model")
+                .and_then(Value::as_str)
+                .filter(|model| !model.trim().is_empty())
+                .map(|model| MessageModel {
+                    name: model.to_owned(),
+                    effort: None,
+                })
+        } else {
+            None
+        };
         Some(Message {
             // Assistant rows can share one API message id, so the row's own uuid is the id.
             id: record
@@ -95,6 +109,7 @@ impl Format for ClaudeTranscript {
             attachments,
             offset,
             end,
+            model,
         })
     }
 
@@ -298,7 +313,7 @@ impl AgentAdapter for Claude {
         budget: usize,
         cancel: &Cancellation,
     ) -> Result<ReadBatch> {
-        jsonl::read_batch::<ClaudeTranscript>(candidate, &[], cursor, budget, cancel)
+        jsonl::read_batch::<ClaudeTranscript>(candidate, &[], cursor, budget, cancel, &mut ())
     }
 
     fn original_message(&self, candidate: &Candidate, cached: &Message) -> Result<String> {
@@ -312,7 +327,12 @@ mod tests {
 
     fn visible(line: &str) -> Option<(Role, String)> {
         let record: Value = serde_json::from_str(line).unwrap();
-        ClaudeTranscript::message(&record, 0, 0).map(|message| (message.role, message.content))
+        ClaudeTranscript::message(&record, 0, 0, &mut ()).map(|message| (message.role, message.content))
+    }
+
+    fn message_of(line: &str) -> Message {
+        let record: Value = serde_json::from_str(line).unwrap();
+        ClaudeTranscript::message(&record, 0, 0, &mut ()).unwrap()
     }
 
     #[test]
@@ -348,10 +368,40 @@ mod tests {
             r#"{"type":"user","uuid":"a","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}"#,
         )
         .unwrap();
-        let message = ClaudeTranscript::message(&record, 0, 0).unwrap();
+        let message = message_of(
+            r#"{"type":"user","uuid":"a","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}}"#,
+        );
         assert!(message.content.is_empty());
         assert_eq!(message.attachments[0]["media_type"], "image/png");
         assert!(!message.attachments[0].to_string().contains("AAAA"));
+    }
+
+    #[test]
+    fn assistant_rows_carry_their_model_and_prompts_carry_none() {
+        let assistant = message_of(
+            r#"{"type":"assistant","uuid":"a","message":{"model":"claude-opus-5","content":[{"type":"text","text":"yo"}]}}"#,
+        );
+        assert_eq!(
+            assistant.model,
+            Some(MessageModel {
+                name: "claude-opus-5".into(),
+                effort: None,
+            })
+        );
+        // A blank model field is not a model.
+        let blank = message_of(
+            r#"{"type":"assistant","uuid":"b","message":{"model":"","content":[{"type":"text","text":"yo"}]}}"#,
+        );
+        assert_eq!(blank.model, None);
+        // Synthetic rows show their recorded value.
+        let synthetic = message_of(
+            r#"{"type":"assistant","uuid":"c","message":{"model":"<synthetic>","content":[{"type":"text","text":"oops"}]}}"#,
+        );
+        assert_eq!(synthetic.model.unwrap().name, "<synthetic>");
+        let prompt = message_of(
+            r#"{"type":"user","uuid":"d","message":{"content":"hi"}}"#,
+        );
+        assert_eq!(prompt.model, None);
     }
 
     #[test]
@@ -363,9 +413,16 @@ mod tests {
         };
         let first: Value = serde_json::from_str(&row("row-a")).unwrap();
         let second: Value = serde_json::from_str(&row("row-b")).unwrap();
-        assert_eq!(ClaudeTranscript::message(&first, 0, 0).unwrap().id, "row-a");
         assert_eq!(
-            ClaudeTranscript::message(&second, 0, 0).unwrap().id,
+            ClaudeTranscript::message(&first, 0, 0, &mut ())
+                .unwrap()
+                .id,
+            "row-a"
+        );
+        assert_eq!(
+            ClaudeTranscript::message(&second, 0, 0, &mut ())
+                .unwrap()
+                .id,
             "row-b"
         );
     }

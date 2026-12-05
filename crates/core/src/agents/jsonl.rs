@@ -37,12 +37,15 @@ pub(super) struct Segment {
     pub limit: u64,
 }
 
-pub(super) trait Format {
+pub(super) trait Format: Sized {
     /// Whether this format can carry transcript titles. Other formats can stop the tail scan as
     /// soon as they find the latest timestamp.
     const SUPPORTS_TITLES: bool = false;
-    /// The visible message carried by one record, if any.
-    fn message(record: &Value, offset: u64, end: u64) -> Option<Message>;
+    /// Facts from earlier records that later messages build on, such as a turn's model.
+    type State: Default;
+    /// The visible message carried by one record, if any. `state` is updated for every
+    /// parsed record, whether or not it carries a message.
+    fn message(record: &Value, offset: u64, end: u64, state: &mut Self::State) -> Option<Message>;
     /// The unfiltered text behind a visible message, for the Raw view.
     fn raw(record: &Value) -> Option<String>;
     /// Fills the fields of `header` that this record knows and are still empty.
@@ -180,6 +183,7 @@ pub(super) fn summarize<F: Format>(
     let mut header = Header::default();
     let mut title: Option<String> = None;
     let mut latest = MessageTime::Missing;
+    let mut state = F::State::default();
     let mut reader: Box<dyn BufRead> = if snapshot {
         Box::new(std::io::Cursor::new(snapshot_bytes(candidate, base)?))
     } else {
@@ -201,7 +205,7 @@ pub(super) fn summarize<F: Format>(
         if let Line::Record(record) = parse_line::<F>(&line) {
             F::header(&record, &mut header);
             F::title(&record, &mut title);
-            if let Some(message) = F::message(&record, offset, offset + count as u64) {
+            if let Some(message) = F::message(&record, offset, offset + count as u64, &mut state) {
                 if summary.name.is_empty() && message.role == Role::User {
                     summary.name = first_line(&message.content);
                 }
@@ -268,6 +272,7 @@ pub(super) fn read_batch<F: Format>(
     cursor: u64,
     budget: usize,
     cancel: &Cancellation,
+    state: &mut F::State,
 ) -> Result<ReadBatch> {
     let mut batch = ReadBatch {
         messages: Vec::new(),
@@ -292,7 +297,11 @@ pub(super) fn read_batch<F: Format>(
             cancel.check()?;
             let end = offset + line.len() as u64;
             match parse_line::<F>(line) {
-                Line::Record(record) => batch.messages.extend(F::message(&record, offset, end)),
+                Line::Record(record) => {
+                    batch
+                        .messages
+                        .extend(F::message(&record, offset, end, state))
+                }
                 Line::Partial => batch.incomplete_tail = true,
                 Line::Invalid => batch.diagnostics.push(invalid(candidate, offset)),
                 Line::Blank => {}
@@ -323,7 +332,7 @@ pub(super) fn read_batch<F: Format>(
             Line::Record(record) => {
                 batch
                     .messages
-                    .extend(F::message(&record, offset, offset + count as u64));
+                    .extend(F::message(&record, offset, offset + count as u64, state));
             }
             Line::Partial => {
                 batch.incomplete_tail = true;
@@ -373,7 +382,8 @@ pub(super) fn original_message<F: Format>(
     };
     let record: Value =
         serde_json::from_slice(&bytes).context("Source event is no longer available")?;
-    let current = F::message(&record, cached.offset, cached.end)
+    let mut state = F::State::default();
+    let current = F::message(&record, cached.offset, cached.end, &mut state)
         .context("Source message changed; refresh the conversation")?;
     anyhow::ensure!(
         current.id == cached.id && current.content == cached.content,
@@ -400,7 +410,9 @@ fn tail_time<F: Format>(
     let mut bytes = 0;
     let mut latest = None;
     let mut title: Option<String> = None;
-    let last = |line: &[u8], title: &mut Option<String>| match parse_line::<F>(line) {
+    // A backwards scan cannot reconstruct per-turn state, and only the time and title survive.
+    let mut state = F::State::default();
+    let mut last = |line: &[u8], title: &mut Option<String>| match parse_line::<F>(line) {
         Line::Record(record) => {
             if read_title {
                 // The scan runs backwards, so the first title found is the latest one.
@@ -410,7 +422,7 @@ fn tail_time<F: Format>(
                     *title = found;
                 }
             }
-            F::message(&record, 0, 0).filter(|message| message.time.value().is_some())
+            F::message(&record, 0, 0, &mut state).filter(|message| message.time.value().is_some())
         }
         _ => None,
     };

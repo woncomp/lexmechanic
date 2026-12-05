@@ -1024,12 +1024,14 @@ fn assistant_message_counts_are_final_at_eof_and_backfill_when_reopening_an_olde
     assert!(b.excluded_by_default());
     drop(store);
 
-    // An index written before `assistant_messages` was persisted reopens at schema
-    // version 2; opening it again counts the already-indexed messages back in.
+    // An index written before `assistant_messages` and the model columns were persisted
+    // reopens at schema version 2; opening it again counts the already-indexed messages back in.
     rusqlite::Connection::open(&fixture.database)
         .unwrap()
         .execute_batch(
-            "PRAGMA user_version=2;
+            "ALTER TABLE messages DROP COLUMN model;
+             ALTER TABLE messages DROP COLUMN effort;
+             PRAGMA user_version=2;
              UPDATE sessions SET data=json_remove(data,'$.assistant_messages');",
         )
         .unwrap();
@@ -1041,4 +1043,58 @@ fn assistant_message_counts_are_final_at_eof_and_backfill_when_reopening_an_olde
             .unwrap();
         assert_eq!(restored.assistant_messages, count);
     }
+}
+
+#[test]
+fn a_parser_version_change_reindexes_unchanged_transcripts() {
+    let fixture = Fixture::new();
+    let a = fixture.session(
+        A,
+        &[
+            start(),
+            msg("assistant.message", "2026-01-01T00:02:00Z", "answer one"),
+        ],
+    );
+    let mut store = Store::open(&fixture.database).unwrap();
+    let session = fixture.index(&mut store, &a);
+    assert!(session.indexed);
+    let key = a.key.storage_key();
+    let before = store.message_infos(&key).unwrap();
+    assert_eq!(before.len(), 1);
+    drop(store);
+
+    // Rows written by an older parser (before a change such as model extraction) must be
+    // re-read even though the transcript itself is unchanged; the parser version gates the
+    // unchanged-transcript fast paths, so an older checkpoint forces the full path.
+    rusqlite::Connection::open(&fixture.database)
+        .unwrap()
+        .execute("UPDATE checkpoints SET parser=0", [])
+        .unwrap();
+    let counting = Arc::new(Counting {
+        adapter: fixture.adapter.clone(),
+        summarizes: Arc::new(AtomicUsize::new(0)),
+        refreshes: Arc::new(AtomicUsize::new(0)),
+    });
+    let summarizes = counting.summarizes.clone();
+    run_scan(&fixture.database, counting);
+    assert_eq!(
+        summarizes.load(Ordering::Relaxed),
+        1,
+        "a stale parser checkpoint must not fast-path past re-indexing"
+    );
+    let store = Store::open(&fixture.database).unwrap();
+    let restored = store.message_infos(&key).unwrap();
+    assert_eq!(restored.len(), before.len());
+    assert_eq!(restored[0].preview, before[0].preview);
+    drop(store);
+
+    // With the parser version current again, the session fast-paths as before.
+    let counting = Arc::new(Counting {
+        adapter: fixture.adapter.clone(),
+        summarizes: Arc::new(AtomicUsize::new(0)),
+        refreshes: Arc::new(AtomicUsize::new(0)),
+    });
+    let summarizes = counting.summarizes.clone();
+    run_scan(&fixture.database, counting);
+    assert_eq!(summarizes.load(Ordering::Relaxed), 0);
 }

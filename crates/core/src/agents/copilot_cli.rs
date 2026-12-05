@@ -155,6 +155,20 @@ fn message(event: &Event, offset: u64, end: u64) -> Option<Message> {
     if content.trim().is_empty() && attachments.is_empty() {
         return None;
     }
+    // Assistant events name the model that answered; prompts carry no model of their own.
+    let model = if role == Role::Assistant {
+        event
+            .data
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|model| !model.trim().is_empty())
+            .map(|model| MessageModel {
+                name: model.to_owned(),
+                effort: None,
+            })
+    } else {
+        None
+    };
     Some(Message {
         id: event.id.clone().unwrap_or_else(|| format!("byte-{offset}")),
         role,
@@ -163,6 +177,7 @@ fn message(event: &Event, offset: u64, end: u64) -> Option<Message> {
         attachments,
         offset,
         end,
+        model,
     })
 }
 
@@ -536,5 +551,41 @@ fn tail_time(path: &Path, limit: u64, budget: usize, cancel: &Cancellation) -> R
         Ok(MessageTime::Missing)
     } else {
         Ok(MessageTime::Pending)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message_of(line: &str) -> Option<Message> {
+        let event: Event = serde_json::from_str(line).unwrap();
+        message(&event, 0, 0)
+    }
+
+    #[test]
+    fn assistant_events_carry_their_model_and_prompts_carry_none() {
+        let assistant = message_of(
+            r#"{"type":"assistant.message","id":"m1","timestamp":"2026-08-01T13:34:07.289Z","data":{"messageId":"x","model":"k3-256k","content":"hello"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            assistant.model,
+            Some(MessageModel {
+                name: "k3-256k".into(),
+                effort: None,
+            })
+        );
+        // A blank model field is not a model.
+        let blank = message_of(
+            r#"{"type":"assistant.message","id":"m2","data":{"model":"","content":"hi"}}"#,
+        )
+        .unwrap();
+        assert_eq!(blank.model, None);
+        let prompt = message_of(
+            r#"{"type":"user.message","id":"m3","data":{"content":"question"}}"#,
+        )
+        .unwrap();
+        assert_eq!(prompt.model, None);
     }
 }

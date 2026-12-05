@@ -436,6 +436,15 @@ fn messages(state: &Value, cancel: &Cancellation) -> Result<Vec<Message>> {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| format!("request-{index}"));
+        // The request names the model that answers it; recorded routing modes pass through as-is.
+        let model = request
+            .get("modelId")
+            .and_then(Value::as_str)
+            .filter(|model| !model.trim().is_empty())
+            .map(|model| MessageModel {
+                name: model.to_owned(),
+                effort: None,
+            });
         for (role, content, field) in [
             (Role::User, user, "timestamp"),
             (Role::Assistant, response, "responseTimestamp"),
@@ -455,6 +464,7 @@ fn messages(state: &Value, cancel: &Cancellation) -> Result<Vec<Message>> {
                 attachments: Vec::new(),
                 offset,
                 end: offset + 1,
+                model: if role == Role::Assistant { model.clone() } else { None },
             });
         }
     }
@@ -624,5 +634,44 @@ fn apply_delta(state: &mut Value, mut event: Value) -> Result<()> {
             Ok(())
         }
         _ => anyhow::bail!("Unsupported delta kind {kind}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_name_the_model_that_answers_them() {
+        let state: Value = serde_json::from_str(
+            r#"{"requests":[
+                {"requestId":"r1","message":{"text":"hi"},"response":[{"value":"yo"}],
+                 "timestamp":1000,"responseTimestamp":2000,"modelId":"copilot/auto"}
+            ]}"#,
+        )
+        .unwrap();
+        let found = messages(&state, &Cancellation::default()).unwrap();
+        assert_eq!(found.len(), 2);
+        // The recorded routing mode passes through as-is.
+        assert_eq!(
+            found[1].model,
+            Some(MessageModel {
+                name: "copilot/auto".into(),
+                effort: None,
+            })
+        );
+        // The prompt itself carries no model.
+        assert_eq!(found[0].model, None);
+
+        // Requests without a modelId leave the response unknown.
+        let state: Value = serde_json::from_str(
+            r#"{"requests":[
+                {"requestId":"r2","message":{"text":"a"},"response":[{"value":"b"}],
+                 "timestamp":1,"responseTimestamp":2}
+            ]}"#,
+        )
+        .unwrap();
+        let found = messages(&state, &Cancellation::default()).unwrap();
+        assert_eq!(found[1].model, None);
     }
 }
