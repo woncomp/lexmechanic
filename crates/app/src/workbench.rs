@@ -1538,6 +1538,10 @@ impl Workbench {
         };
         let content_error = session.content_error.clone();
         let events_path = session.candidate.events_path.display().to_string();
+        let events_path = events_path
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&events_path)
+            .to_owned();
         let created = session.created.value().map(|time| {
             time.with_timezone(&chrono::Local)
                 .format("%Y-%m-%d %H:%M:%S")
@@ -1694,8 +1698,7 @@ impl Workbench {
                 div()
                     .flex_shrink_0()
                     .w_full()
-                    .overflow_hidden()
-                    .text_ellipsis()
+                    .line_clamp(2)
                     .text_xs()
                     .text_color(muted)
                     .child(SelectableText::new(
