@@ -2816,7 +2816,7 @@ impl Render for Workbench {
                                                 .px_3()
                                                 .h(TAB_HEIGHT)
                                                 .gap_1()
-                                                .bg(cx.theme().tab_bar)
+                                                .bg(cx.theme().background)
                                                 .border_b_1()
                                                 .border_color(cx.theme().border)
                                                 .child(
@@ -2854,6 +2854,7 @@ impl Render for Workbench {
                                                     TabBar::new("sidebar-regions")
                                                         .segmented()
                                                         .flex_shrink_0()
+                                                        .bg(cx.theme().transparent)
                                                         .selected_index(
                                                             self.sidebar_region.tab_index(),
                                                         )
