@@ -53,6 +53,7 @@ pub fn agent_icon(agent: &str, dark: bool) -> Option<&'static str> {
         "copilot-cli" if dark => Some("agents/copilot-cli-dark.svg"),
         "copilot-cli" => Some("agents/copilot-cli-light.svg"),
         "copilot-app" => Some("agents/copilot-app.png"),
+        "claude" => Some("agents/claude.svg"),
         "codex" if dark => Some("agents/codex-dark.svg"),
         "codex" => Some("agents/codex-light.svg"),
         "vscode" => Some("agents/vscode.svg"),
@@ -80,6 +81,7 @@ impl AssetSource for Assets {
             "agents/copilot-app.png" => {
                 Some(include_bytes!("../../../assets/agents/copilot-app.png"))
             }
+            "agents/claude.svg" => Some(include_bytes!("../../../assets/agents/claude.svg")),
             "agents/codex-light.svg" => {
                 Some(include_bytes!("../../../assets/agents/codex-light.svg"))
             }
@@ -118,6 +120,7 @@ impl AssetSource for Assets {
                 "agents/copilot-cli-light.svg",
                 "agents/copilot-cli-dark.svg",
                 "agents/copilot-app.png",
+                "agents/claude.svg",
                 "agents/codex-light.svg",
                 "agents/codex-dark.svg",
                 "agents/vscode.svg",
@@ -144,6 +147,7 @@ mod tests {
         for agent in [
             "copilot-cli",
             "copilot-app",
+            "claude",
             "codex",
             "vscode",
             "vscode-agents-copilot",
@@ -166,7 +170,11 @@ mod tests {
                     // Hand-drawn icons stay vector-only.
                     if matches!(
                         agent,
-                        "copilot-cli" | "codex" | "vscode-agents-copilot" | "vscode-agents-claude"
+                        "claude"
+                            | "copilot-cli"
+                            | "codex"
+                            | "vscode-agents-copilot"
+                            | "vscode-agents-claude"
                     ) {
                         assert!(svg.contains("<path"));
                         assert!(!svg.contains("<image"));

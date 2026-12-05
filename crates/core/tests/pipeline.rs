@@ -911,8 +911,7 @@ fn run_scan(database: &Path, adapter: Arc<Counting>) {
     while let Ok(event) = scan.events.recv_timeout(Duration::from_secs(10)) {
         match event {
             ScanEvent::Finished {
-                error: Some(error),
-                ..
+                error: Some(error), ..
             } => panic!("{error}"),
             ScanEvent::Finished { .. } => break,
             ScanEvent::Diagnostic(error) => panic!("{}", error.description),

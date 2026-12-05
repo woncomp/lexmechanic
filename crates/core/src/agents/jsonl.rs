@@ -44,6 +44,8 @@ pub(super) trait Format {
     fn raw(record: &Value) -> Option<String>;
     /// Fills the fields of `header` that this record knows and are still empty.
     fn header(record: &Value, header: &mut Header);
+    /// A session title a record carries, if any; later records override earlier ones.
+    fn title(_record: &Value, _title: &mut Option<String>) {}
     /// A cheap test on the raw line: records that cannot matter are skipped without parsing.
     fn wants(_line: &[u8]) -> bool {
         true
@@ -158,11 +160,10 @@ pub(super) fn summarize<F: Format>(
     name: Option<String>,
     cancel: &Cancellation,
 ) -> Result<Session> {
+    let host_name = name.filter(|name| !name.trim().is_empty());
     let mut summary = Session {
         candidate: candidate.clone(),
-        name: name
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_default(),
+        name: host_name.clone().unwrap_or_default(),
         workspace: None,
         created: MessageTime::Missing,
         latest: MessageTime::Pending,
@@ -173,6 +174,7 @@ pub(super) fn summarize<F: Format>(
     };
     let snapshot = is_snapshot(candidate, base);
     let mut header = Header::default();
+    let mut title: Option<String> = None;
     let mut latest = MessageTime::Missing;
     let mut reader: Box<dyn BufRead> = if snapshot {
         Box::new(std::io::Cursor::new(snapshot_bytes(candidate, base)?))
@@ -194,6 +196,7 @@ pub(super) fn summarize<F: Format>(
         }
         if let Line::Record(record) = parse_line::<F>(&line) {
             F::header(&record, &mut header);
+            F::title(&record, &mut title);
             if let Some(message) = F::message(&record, offset, offset + count as u64) {
                 if summary.name.is_empty() && message.role == Role::User {
                     summary.name = first_line(&message.content);
@@ -222,18 +225,31 @@ pub(super) fn summarize<F: Format>(
     }
     summary.created = MessageTime::parse(header.created.as_deref());
     summary.workspace = header.workspace.filter(|path| !path.is_empty());
+    // A title the transcript itself carries beats the first prompt, but never a host's name.
+    if host_name.is_none()
+        && let Some(found) = title.filter(|title| !title.trim().is_empty())
+    {
+        summary.name = found;
+    }
     if summary.name.is_empty() {
         summary.name = candidate.key.native.chars().take(8).collect();
     }
-    summary.latest = if snapshot {
-        latest
+    if snapshot {
+        summary.latest = latest;
     } else {
-        match tail_time::<F>(&candidate.events_path, candidate.size, cancel)? {
+        let (time, title) = tail_time::<F>(&candidate.events_path, candidate.size, cancel)?;
+        summary.latest = match time {
             // No message near the end: fall back to the creation time rather than stay unknown.
             MessageTime::Pending => MessageTime::Missing,
             time => time,
+        };
+        // The tail holds the newest records, so its title wins over one from the head.
+        if host_name.is_none()
+            && let Some(found) = title.filter(|title| !title.trim().is_empty())
+        {
+            summary.name = found;
         }
-    };
+    }
     Ok(summary)
 }
 
@@ -357,8 +373,13 @@ pub(super) fn original_message<F: Format>(
     F::raw(&record).context("Source message has no text content")
 }
 
-/// Time of the last timestamped message, found by scanning backwards from `limit`.
-fn tail_time<F: Format>(path: &Path, limit: u64, cancel: &Cancellation) -> Result<MessageTime> {
+/// Time of the last timestamped message, and the newest title, found by scanning backwards
+/// from `limit`.
+fn tail_time<F: Format>(
+    path: &Path,
+    limit: u64,
+    cancel: &Cancellation,
+) -> Result<(MessageTime, Option<String>)> {
     let mut file = File::open(path)?;
     anyhow::ensure!(
         file.metadata()?.len() >= limit,
@@ -367,8 +388,15 @@ fn tail_time<F: Format>(path: &Path, limit: u64, cancel: &Cancellation) -> Resul
     let mut position = limit;
     let mut remainder = Vec::new();
     let mut bytes = 0;
-    let last = |line: &[u8]| match parse_line::<F>(line) {
+    let mut title: Option<String> = None;
+    let last = |line: &[u8], title: &mut Option<String>| match parse_line::<F>(line) {
         Line::Record(record) => {
+            // The scan runs backwards, so the first title found is the latest one.
+            let mut found = None;
+            F::title(&record, &mut found);
+            if found.is_some() && title.is_none() {
+                *title = found;
+            }
             F::message(&record, 0, 0).filter(|message| message.time.value().is_some())
         }
         _ => None,
@@ -384,17 +412,20 @@ fn tail_time<F: Format>(path: &Path, limit: u64, cancel: &Cancellation) -> Resul
         block.extend_from_slice(&remainder);
         let mut end = block.len();
         for start in (0..block.len()).rev().filter(|&i| block[i] == b'\n') {
-            if let Some(message) = last(&block[start + 1..end]) {
-                return Ok(message.time);
+            if let Some(message) = last(&block[start + 1..end], &mut title) {
+                return Ok((message.time, title));
             }
             end = start;
         }
         remainder = block[..end].to_vec();
     }
     if position == 0 {
-        return Ok(last(&remainder)
-            .map(|message| message.time)
-            .unwrap_or(MessageTime::Missing));
+        return Ok((
+            last(&remainder, &mut title)
+                .map(|message| message.time)
+                .unwrap_or(MessageTime::Missing),
+            title,
+        ));
     }
-    Ok(MessageTime::Pending)
+    Ok((MessageTime::Pending, title))
 }

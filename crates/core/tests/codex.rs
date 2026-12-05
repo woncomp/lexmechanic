@@ -345,8 +345,7 @@ fn rename_in_bookkeeping_reaches_the_index_without_reindexing_the_transcript() {
     while let Ok(event) = scan.events.recv_timeout(Duration::from_secs(10)) {
         match event {
             ScanEvent::Finished {
-                error: Some(error),
-                ..
+                error: Some(error), ..
             } => panic!("{error}"),
             ScanEvent::Finished { .. } => break,
             _ => {}
@@ -375,8 +374,7 @@ fn rename_in_bookkeeping_reaches_the_index_without_reindexing_the_transcript() {
     while let Ok(event) = scan.events.recv_timeout(Duration::from_secs(10)) {
         match event {
             ScanEvent::Finished {
-                error: Some(error),
-                ..
+                error: Some(error), ..
             } => panic!("{error}"),
             ScanEvent::Finished { .. } => break,
             _ => {}

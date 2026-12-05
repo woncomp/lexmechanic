@@ -123,6 +123,7 @@ enum SourceKind {
     Copilot,
     VsCode,
     Codex,
+    Claude,
 }
 
 #[derive(Clone)]
@@ -1015,6 +1016,7 @@ impl Workbench {
             self.settings.sources.clone(),
             self.settings.vscode_sources.clone(),
             self.settings.codex_sources.clone(),
+            self.settings.claude_sources.clone(),
         ));
         self.status = "Refreshing all sources, newest modified sessions first…".into();
         cx.notify();
@@ -1143,8 +1145,8 @@ impl Workbench {
 
     fn input_focused(&self, window: &Window, cx: &App) -> bool {
         [&self.search_input, &self.filter_input, &self.find_input]
-        .into_iter()
-        .any(|input| Focusable::focus_handle(input.read(cx), cx).contains_focused(window, cx))
+            .into_iter()
+            .any(|input| Focusable::focus_handle(input.read(cx), cx).contains_focused(window, cx))
     }
 
     fn show_region(&mut self, region: SidebarRegion, window: &mut Window, cx: &mut Context<Self>) {
@@ -1392,6 +1394,7 @@ impl Workbench {
                 match kind {
                     SourceKind::VsCode => "Select VS Code User directory",
                     SourceKind::Codex => "Select Codex home directory",
+                    SourceKind::Claude => "Select Claude home directory",
                     SourceKind::Copilot => "Select Copilot home directory (CLI / App)",
                 }
                 .into(),
@@ -1407,6 +1410,9 @@ impl Workbench {
                             }
                             SourceKind::Codex => {
                                 this.settings.codex_sources.get_or_insert_with(Vec::new)
+                            }
+                            SourceKind::Claude => {
+                                this.settings.claude_sources.get_or_insert_with(Vec::new)
                             }
                             SourceKind::Copilot => &mut this.settings.sources,
                         };
@@ -1468,11 +1474,8 @@ impl Workbench {
         let part = row.part;
         let native_id = message.native_id.clone();
         let session_key = document.key.clone();
-        let bookmarked = self
-            .settings
-            .bookmarks
-            .iter()
-            .any(|bookmark| {
+        let bookmarked =
+            self.settings.bookmarks.iter().any(|bookmark| {
                 bookmark.session == session_key && bookmark.message_id == native_id
             });
         let bookmark_native_id = native_id.clone();
@@ -2071,6 +2074,15 @@ impl Workbench {
                             })),
                     )
                     .child(
+                        Button::new("choose-claude-source")
+                            .ghost()
+                            .small()
+                            .label("Add Claude home…")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pick_source(SourceKind::Claude, cx)
+                            })),
+                    )
+                    .child(
                         Button::new("default-source")
                             .ghost()
                             .small()
@@ -2079,6 +2091,7 @@ impl Workbench {
                                 this.settings.sources.clear();
                                 this.settings.vscode_sources = None;
                                 this.settings.codex_sources = None;
+                                this.settings.claude_sources = None;
                                 this.save_due = Some(Instant::now());
                                 this.refresh(cx);
                             })),
@@ -2184,6 +2197,22 @@ impl Workbench {
                         None => "Codex: CODEX_HOME or ~/.codex".to_owned(),
                         Some(roots) => format!(
                             "Codex: {}",
+                            roots
+                                .iter()
+                                .map(|root| root.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        ),
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(match &self.settings.claude_sources {
+                        None => "Claude: CLAUDE_CONFIG_DIR or ~/.claude".to_owned(),
+                        Some(roots) => format!(
+                            "Claude: {}",
                             roots
                                 .iter()
                                 .map(|root| root.display().to_string())
@@ -2483,143 +2512,144 @@ impl Render for Workbench {
             SidebarRegion::Search => self.render_search(cx),
             SidebarRegion::Bookmarks => self.render_bookmarks(cx),
             SidebarRegion::Sessions => {
-            let (agent_filter, mut agent_choices) = {
-                let table = self.table.read(cx);
-                let delegate = table.delegate();
-                (
-                    delegate.agent_filter.clone(),
-                    delegate
-                        .rows
-                        .iter()
-                        .map(|session| session.candidate.key.agent.clone())
-                        .collect::<HashSet<_>>()
-                        .into_iter()
-                        .collect::<Vec<_>>(),
-                )
-            };
-            agent_choices.sort_by(|left, right| {
-                lexmechanic_core::agents::agent_name(left)
-                    .cmp(lexmechanic_core::agents::agent_name(right))
-                    .then_with(|| left.cmp(right))
-            });
-            let agent_label = agent_filter
-                .as_deref()
-                .map(lexmechanic_core::agents::agent_name)
-                .unwrap_or("All agents")
-                .to_owned();
-            let menu_owner = cx.weak_entity();
-            v_flex()
-                .size_full()
-                .min_h_0()
-                .child(
-                    h_flex()
-                        .p_2()
-                        .gap_1()
-                        .child(div().flex_1().child(Input::new(&self.filter_input)))
-                        .child(
-                            Button::new("date-filter")
-                                .ghost()
-                                .small()
-                                .label(match self.table.read(cx).delegate().days {
-                                    None => "All dates",
-                                    _ => "30 days",
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.table.update(cx, |table, cx| {
-                                        SessionTable::update_rows(
-                                            table,
-                                            |data| {
-                                                data.days = if data.days == Some(30) {
-                                                    None
-                                                } else {
-                                                    Some(30)
-                                                };
-                                                data.refilter();
-                                            },
-                                            cx,
-                                        );
-                                    });
-                                })),
-                        )
-                        .child(
-                            Button::new("agent-filter")
-                                .ghost()
-                                .small()
-                                .dropdown_caret(true)
-                                .label(agent_label)
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    let owner = menu_owner.clone();
-                                    menu = menu.item(PopupMenuItem::new("All agents").on_click(
-                                        move |_, _, cx| {
-                                            let _ = owner.update(cx, |this, cx| {
-                                                this.table.update(cx, |table, cx| {
-                                                    SessionTable::update_rows(
-                                                        table,
-                                                        |data| {
-                                                            data.agent_filter = None;
-                                                            data.refilter();
-                                                        },
-                                                        cx,
-                                                    );
-                                                });
-                                            });
-                                        },
-                                    ));
-                                    for agent in &agent_choices {
+                let (agent_filter, mut agent_choices) = {
+                    let table = self.table.read(cx);
+                    let delegate = table.delegate();
+                    (
+                        delegate.agent_filter.clone(),
+                        delegate
+                            .rows
+                            .iter()
+                            .map(|session| session.candidate.key.agent.clone())
+                            .collect::<HashSet<_>>()
+                            .into_iter()
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                agent_choices.sort_by(|left, right| {
+                    lexmechanic_core::agents::agent_name(left)
+                        .cmp(lexmechanic_core::agents::agent_name(right))
+                        .then_with(|| left.cmp(right))
+                });
+                let agent_label = agent_filter
+                    .as_deref()
+                    .map(lexmechanic_core::agents::agent_name)
+                    .unwrap_or("All agents")
+                    .to_owned();
+                let menu_owner = cx.weak_entity();
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .child(
+                        h_flex()
+                            .p_2()
+                            .gap_1()
+                            .child(div().flex_1().child(Input::new(&self.filter_input)))
+                            .child(
+                                Button::new("date-filter")
+                                    .ghost()
+                                    .small()
+                                    .label(match self.table.read(cx).delegate().days {
+                                        None => "All dates",
+                                        _ => "30 days",
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.table.update(cx, |table, cx| {
+                                            SessionTable::update_rows(
+                                                table,
+                                                |data| {
+                                                    data.days = if data.days == Some(30) {
+                                                        None
+                                                    } else {
+                                                        Some(30)
+                                                    };
+                                                    data.refilter();
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    })),
+                            )
+                            .child(
+                                Button::new("agent-filter")
+                                    .ghost()
+                                    .small()
+                                    .dropdown_caret(true)
+                                    .label(agent_label)
+                                    .dropdown_menu(move |mut menu, _, _| {
                                         let owner = menu_owner.clone();
-                                        let agent_id = agent.clone();
-                                        let label =
-                                            lexmechanic_core::agents::agent_name(agent).to_owned();
-                                        menu = menu.item(PopupMenuItem::new(label).on_click(
-                                            move |_, _, cx| {
-                                                let _ = owner.update(cx, |this, cx| {
-                                                    this.table.update(cx, |table, cx| {
-                                                        SessionTable::update_rows(
-                                                            table,
-                                                            |data| {
-                                                                data.agent_filter =
-                                                                    Some(agent_id.clone());
-                                                                data.refilter();
-                                                            },
-                                                            cx,
-                                                        );
+                                        menu =
+                                            menu.item(PopupMenuItem::new("All agents").on_click(
+                                                move |_, _, cx| {
+                                                    let _ = owner.update(cx, |this, cx| {
+                                                        this.table.update(cx, |table, cx| {
+                                                            SessionTable::update_rows(
+                                                                table,
+                                                                |data| {
+                                                                    data.agent_filter = None;
+                                                                    data.refilter();
+                                                                },
+                                                                cx,
+                                                            );
+                                                        });
                                                     });
-                                                });
-                                            },
-                                        ));
-                                    }
-                                    menu
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            DataTable::new(&self.table)
-                                .bordered(false)
-                                .stripe(false)
-                                .header_row_height(px(32.))
-                                .accessibility_label("Agent sessions"),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .h(px(32.))
-                                .w(px(SORT_SELECTOR_HEADER_WIDTH))
-                                .pl_1()
-                                .pr_1()
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .child(self.render_time_sort_selector(cx)),
-                        ),
-                )
-                .into_any_element()
+                                                },
+                                            ));
+                                        for agent in &agent_choices {
+                                            let owner = menu_owner.clone();
+                                            let agent_id = agent.clone();
+                                            let label = lexmechanic_core::agents::agent_name(agent)
+                                                .to_owned();
+                                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                                move |_, _, cx| {
+                                                    let _ = owner.update(cx, |this, cx| {
+                                                        this.table.update(cx, |table, cx| {
+                                                            SessionTable::update_rows(
+                                                                table,
+                                                                |data| {
+                                                                    data.agent_filter =
+                                                                        Some(agent_id.clone());
+                                                                    data.refilter();
+                                                                },
+                                                                cx,
+                                                            );
+                                                        });
+                                                    });
+                                                },
+                                            ));
+                                        }
+                                        menu
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                DataTable::new(&self.table)
+                                    .bordered(false)
+                                    .stripe(false)
+                                    .header_row_height(px(32.))
+                                    .accessibility_label("Agent sessions"),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .h(px(32.))
+                                    .w(px(SORT_SELECTOR_HEADER_WIDTH))
+                                    .pl_1()
+                                    .pr_1()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .child(self.render_time_sort_selector(cx)),
+                            ),
+                    )
+                    .into_any_element()
             }
         };
         let index_button = self.render_index_button(cx);

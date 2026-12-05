@@ -27,14 +27,19 @@ public static class ReaderSmokeNative {
 
 $env:COPILOT_HOME = (Resolve-Path -LiteralPath $CopilotHome).Path
 $env:LEXMECHANIC_DATA_DIR = [IO.Path]::GetFullPath($DataDirectory)
-# Keep native smoke runs away from the user's real Codex history.
+# Keep native smoke runs away from the user's real Codex and Claude history.
 $env:CODEX_HOME = Join-Path $env:LEXMECHANIC_DATA_DIR 'empty-codex-home'
+$env:CLAUDE_CONFIG_DIR = Join-Path $env:LEXMECHANIC_DATA_DIR 'empty-claude-home'
 if (Test-Path -LiteralPath (Join-Path $DataDirectory 'settings.json')) {
     throw 'Use a fresh application data directory so saved tabs cannot produce a false positive.'
 }
 [void](New-Item -ItemType Directory -Force -Path $DataDirectory)
 $codeSources = if ($VsCodeUser) { @((Resolve-Path -LiteralPath $VsCodeUser).Path) } else { @() }
-@{ sources = @($env:COPILOT_HOME); vscode_sources = @($codeSources) } | ConvertTo-Json |
+@{
+    sources = @($env:COPILOT_HOME)
+    vscode_sources = @($codeSources)
+    claude_sources = @()
+} | ConvertTo-Json |
     Set-Content -LiteralPath (Join-Path $DataDirectory 'settings.json') -Encoding utf8NoBOM
 $executablePath = (Resolve-Path -LiteralPath $Executable).Path
 $process = Start-Process -FilePath $executablePath -WorkingDirectory (Split-Path -Parent $executablePath) -PassThru

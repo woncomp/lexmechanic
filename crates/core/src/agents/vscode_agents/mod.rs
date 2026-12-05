@@ -6,10 +6,10 @@
 //! driver, so each driver is its own agent with its own icon and its own source id.
 
 mod catalog;
-mod claude;
 
 use super::{
     AgentAdapter, candidate,
+    claude::{ClaudeTranscript, Ownership},
     codex::{Files, Rollout},
     copilot_cli, jsonl, source,
 };
@@ -67,20 +67,10 @@ pub struct Homes {
 
 impl Homes {
     pub fn detect() -> Result<Self> {
-        let user = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from);
-        let home = |variable: &str, folder: &str| -> Result<PathBuf> {
-            if let Some(value) = std::env::var_os(variable).filter(|value| !value.is_empty()) {
-                return Ok(value.into());
-            }
-            user.as_ref()
-                .map(|user| user.join(folder))
-                .context("Cannot locate the user home directory")
-        };
         Ok(Self {
             copilot: copilot_cli::default_home()?,
-            claude: home("CLAUDE_CONFIG_DIR", ".claude")?,
+            // Both Claude adapters resolve the home the same way, so they cannot diverge.
+            claude: super::claude::default_home()?,
             codex: super::codex::default_home()?,
         })
     }
@@ -90,6 +80,29 @@ impl Homes {
 struct Record {
     title: Option<String>,
     workspace: Option<String>,
+}
+
+/// Which Claude transcripts the agent host's own sessions already own: native Claude discovery
+/// must not list them again. Visible host sessions keep owning theirs (cached native rows move
+/// to the host's key); deleted host sessions keep owning theirs silently; sessions the host
+/// merely discovered on disk own nothing.
+pub fn claude_ownership(user_root: &Path) -> Result<Ownership> {
+    let host = source(user_root, Driver::Claude.agent())?;
+    let mut ownership = Ownership::default();
+    for (sdk, session, tombstoned) in catalog::claude_sdk_sessions(user_root)? {
+        ownership.owned.insert(sdk.clone());
+        if !tombstoned {
+            ownership.hosted.insert(
+                sdk,
+                SessionKey {
+                    agent: Driver::Claude.agent().into(),
+                    source: host.id.clone(),
+                    native: session,
+                },
+            );
+        }
+    }
+    Ok(ownership)
 }
 
 pub struct VsCodeAgents {
@@ -332,7 +345,7 @@ impl AgentAdapter for VsCodeAgents {
         let mut session = match self.driver {
             Driver::Copilot => copilot_cli::summarize_log(candidate, record.title, cancel)?,
             Driver::Claude => {
-                jsonl::summarize::<claude::Claude>(candidate, &[], record.title, cancel)?
+                jsonl::summarize::<ClaudeTranscript>(candidate, &[], record.title, cancel)?
             }
             Driver::Codex => {
                 let base = self.base(&candidate.events_path)?;
@@ -363,7 +376,7 @@ impl AgentAdapter for VsCodeAgents {
         match self.driver {
             Driver::Copilot => copilot_cli::read_log(candidate, cursor, budget, cancel),
             Driver::Claude => {
-                jsonl::read_batch::<claude::Claude>(candidate, &[], cursor, budget, cancel)
+                jsonl::read_batch::<ClaudeTranscript>(candidate, &[], cursor, budget, cancel)
             }
             Driver::Codex => {
                 let base = self.base(&candidate.events_path)?;
@@ -375,7 +388,7 @@ impl AgentAdapter for VsCodeAgents {
     fn original_message(&self, candidate: &Candidate, cached: &Message) -> Result<String> {
         match self.driver {
             Driver::Copilot => copilot_cli::original_message(&candidate.events_path, cached),
-            Driver::Claude => jsonl::original_message::<claude::Claude>(candidate, &[], cached),
+            Driver::Claude => jsonl::original_message::<ClaudeTranscript>(candidate, &[], cached),
             Driver::Codex => {
                 let base = self.base(&candidate.events_path)?;
                 jsonl::original_message::<Rollout>(candidate, &base, cached)

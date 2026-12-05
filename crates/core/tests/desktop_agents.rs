@@ -698,7 +698,8 @@ fn all_three_agents_share_scan_index_and_time_sort_without_writing_source_databa
     let page = store
         .search_page(
             &SearchQuery {
-                text: "prompt".into(),
+                // The two Copilot questions and the edited VS Code question.
+                text: "question".into(),
                 ..Default::default()
             },
             SearchCursor::default(),
@@ -796,11 +797,13 @@ fn unreadable_app_reclassification_keeps_metadata_but_excludes_cached_body_from_
         0
     );
     assert!(store.message(old_rowid).is_err());
+    // The excluded body is not searchable under its session either.
     assert_eq!(
         store
             .search_page(
                 &SearchQuery {
-                    text: "prompt".into(),
+                    text: "question".into(),
+                    session: Some(current_key.storage_key()),
                     ..Default::default()
                 },
                 SearchCursor::default(),

@@ -751,6 +751,8 @@ fn all_three_drivers_scan_into_one_index_without_writing_the_host_databases() {
             &Cancellation::default(),
         )
         .unwrap();
-    assert_eq!(page.hits.len(), 4);
+    // One hit per visible prompt: copilot, claude, three paged codex turns, the orphan, the
+    // rewritten thread and the archived rollout.
+    assert_eq!(page.hits.len(), 8);
     assert_eq!(fs::read(&catalog_file).unwrap(), before);
 }

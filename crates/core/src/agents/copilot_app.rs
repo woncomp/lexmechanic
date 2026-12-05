@@ -128,7 +128,8 @@ impl CopilotApp {
         if record.names.len() == 1 {
             record.names.first().cloned()
         } else {
-            record.title
+            record
+                .title
                 .as_ref()
                 .filter(|title| !title.trim().is_empty())
                 .cloned()

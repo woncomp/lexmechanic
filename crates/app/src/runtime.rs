@@ -3,6 +3,7 @@ use anyhow::{Context, Result};
 use lexmechanic_core::{
     agents::{
         AgentAdapter,
+        claude::Claude,
         codex::Codex,
         copilot_app::CopilotApp,
         copilot_cli::CopilotCli,
@@ -152,7 +153,12 @@ enum SearchCommand {
 }
 
 enum ControlCommand {
-    Refresh(Vec<PathBuf>, Option<Vec<PathBuf>>, Option<Vec<PathBuf>>),
+    Refresh(
+        Vec<PathBuf>,
+        Option<Vec<PathBuf>>,
+        Option<Vec<PathBuf>>,
+        Option<Vec<PathBuf>>,
+    ),
     Save(Settings),
     Clear,
 }
@@ -274,12 +280,14 @@ impl Runtime {
                     let mut roots = settings.sources;
                     let mut vscode_roots = settings.vscode_sources;
                     let mut codex_roots = settings.codex_sources;
+                    let mut claude_roots = settings.claude_sources;
                     let mut run_id = 1;
                     emit(&sender, Event::CatalogStarted { run_id }, &worker_stop)?;
                     let mut scan = Some(begin_scan(
                         &roots,
                         vscode_roots.as_deref(),
                         codex_roots.as_deref(),
+                        claude_roots.as_deref(),
                         writer.clone(),
                         &sender,
                         &worker_stop,
@@ -287,18 +295,20 @@ impl Runtime {
                     while !worker_stop.is_cancelled() {
                         while let Ok(command) = commands.try_recv() {
                             match command {
-                                ControlCommand::Refresh(sources, vscode, codex) => {
+                                ControlCommand::Refresh(sources, vscode, codex, claude) => {
                                     scan.take();
                                     indexing.store(true, Ordering::SeqCst);
                                     roots = sources;
                                     vscode_roots = vscode;
                                     codex_roots = codex;
+                                    claude_roots = claude;
                                     run_id += 1;
                                     emit(&sender, Event::CatalogStarted { run_id }, &worker_stop)?;
                                     scan = Some(begin_scan(
                                         &roots,
                                         vscode_roots.as_deref(),
                                         codex_roots.as_deref(),
+                                        claude_roots.as_deref(),
                                         writer.clone(),
                                         &sender,
                                         &worker_stop,
@@ -332,6 +342,7 @@ impl Runtime {
                                         &roots,
                                         vscode_roots.as_deref(),
                                         codex_roots.as_deref(),
+                                        claude_roots.as_deref(),
                                         writer.clone(),
                                         &sender,
                                         &worker_stop,
@@ -402,9 +413,10 @@ impl Runtime {
         sources: Vec<PathBuf>,
         vscode: Option<Vec<PathBuf>>,
         codex: Option<Vec<PathBuf>>,
+        claude: Option<Vec<PathBuf>>,
     ) -> Result<()> {
         self.control
-            .try_send(ControlCommand::Refresh(sources, vscode, codex))
+            .try_send(ControlCommand::Refresh(sources, vscode, codex, claude))
             .context("Refresh queue is busy")
     }
     pub fn save(&self, settings: Settings) -> Result<()> {
@@ -565,6 +577,7 @@ fn begin_scan(
     sources: &[PathBuf],
     vscode_sources: Option<&[PathBuf]>,
     codex_sources: Option<&[PathBuf]>,
+    claude_sources: Option<&[PathBuf]>,
     writer: SharedWriter,
     sender: &SyncSender<Event>,
     stop: &Cancellation,
@@ -617,20 +630,20 @@ fn begin_scan(
     };
     let mut vscode_adapters: Vec<Result<Arc<dyn AgentAdapter>>> = Vec::new();
     let mut agent_homes = None;
-    for root in vscode_roots {
+    for root in &vscode_roots {
         if vscode_sources.is_some()
-            || lexmechanic_core::agents::vscode::session_store(&root).is_file()
+            || lexmechanic_core::agents::vscode::session_store(root).is_file()
         {
             vscode_adapters
-                .push(VsCode::new(&root).map(|adapter| Arc::new(adapter) as Arc<dyn AgentAdapter>));
+                .push(VsCode::new(root).map(|adapter| Arc::new(adapter) as Arc<dyn AgentAdapter>));
         }
         // The Agents window keeps its own catalog; the drivers' transcripts live elsewhere.
-        if vscode_agents::catalog_path(&root).is_file() {
+        if vscode_agents::catalog_path(root).is_file() {
             match agent_homes.get_or_insert_with(Homes::detect) {
                 Ok(homes) => {
                     for driver in Driver::ALL {
                         vscode_adapters.push(
-                            VsCodeAgents::new(&root, driver, homes.clone())
+                            VsCodeAgents::new(root, driver, homes.clone())
                                 .map(|adapter| Arc::new(adapter) as Arc<dyn AgentAdapter>),
                         );
                     }
@@ -653,7 +666,51 @@ fn begin_scan(
                 .push(Codex::new(&root).map(|adapter| Arc::new(adapter) as Arc<dyn AgentAdapter>));
         }
     }
+    // Claude keeps its own home; without an explicit choice only an existing default is scanned.
+    let claude_roots = match claude_sources {
+        Some(roots) => roots.to_vec(),
+        None => vec![lexmechanic_core::agents::claude::default_home()?],
+    };
+    // Transcripts a VS Code Agents host already owns are not discovered again. An existing host
+    // catalog that cannot be read fails closed: native Claude is skipped rather than discovered
+    // without exclusions. Cached native sessions stay openable through their own adapter.
+    let ownership = (|| -> Result<lexmechanic_core::agents::claude::Ownership> {
+        let mut owned = lexmechanic_core::agents::claude::Ownership::default();
+        for root in &vscode_roots {
+            if vscode_agents::catalog_path(root).is_file() {
+                owned.extend(vscode_agents::claude_ownership(root)?);
+            }
+        }
+        Ok(owned)
+    })();
+    let mut claude_adapters: Vec<Result<Arc<dyn AgentAdapter>>> = Vec::new();
+    match ownership {
+        Ok(ownership) => {
+            for root in claude_roots {
+                if claude_sources.is_some() || root.join("projects").is_dir() {
+                    claude_adapters.push(
+                        Claude::new(&root, ownership.clone())
+                            .map(|adapter| Arc::new(adapter) as Arc<dyn AgentAdapter>),
+                    );
+                }
+            }
+        }
+        Err(error) => emit(sender, Event::Error(format!("{error:#}")), stop)?,
+    }
     for adapter in vscode_adapters {
+        match adapter {
+            Ok(adapter)
+                if !adapters
+                    .iter()
+                    .any(|existing| existing.source().id == adapter.source().id) =>
+            {
+                adapters.push(adapter)
+            }
+            Ok(_) => {}
+            Err(error) => emit(sender, Event::Error(format!("{error:#}")), stop)?,
+        }
+    }
+    for adapter in claude_adapters {
         match adapter {
             Ok(adapter)
                 if !adapters
@@ -1279,6 +1336,7 @@ mod tests {
                 sources: vec![home.clone()],
                 vscode_sources: Some(Vec::new()),
                 codex_sources: Some(Vec::new()),
+                claude_sources: Some(Vec::new()),
                 ..Default::default()
             };
             persistence::save(&data.join("settings.json"), &settings).unwrap();
@@ -1532,6 +1590,7 @@ mod tests {
                 fixture.settings.sources.clone(),
                 Some(Vec::new()),
                 Some(Vec::new()),
+                Some(Vec::new()),
             )
             .unwrap();
         catalog(&reader);
@@ -1570,6 +1629,7 @@ mod tests {
         reader
             .refresh(
                 fixture.settings.sources.clone(),
+                Some(Vec::new()),
                 Some(Vec::new()),
                 Some(Vec::new()),
             )
@@ -1668,6 +1728,7 @@ mod tests {
                 fixture.settings.sources.clone(),
                 Some(Vec::new()),
                 Some(Vec::new()),
+                Some(Vec::new()),
             )
             .unwrap();
         catalog(&reader);
@@ -1691,6 +1752,7 @@ mod tests {
             reader
                 .refresh(
                     fixture.settings.sources.clone(),
+                    Some(Vec::new()),
                     Some(Vec::new()),
                     Some(Vec::new()),
                 )
@@ -1723,6 +1785,133 @@ mod tests {
         global(&reader, 1, "needle");
         assert!(live(&reader, 1).0.is_empty());
         fixture.close(reader);
+    }
+
+    #[test]
+    fn native_claude_sessions_index_and_a_broken_host_catalog_skips_native_discovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("source");
+        let claude_home = directory.path().join("claude");
+        let code = directory.path().join("Code").join("User");
+        let data = directory.path().join("app");
+        fs::create_dir_all(home.join("session-state")).unwrap();
+        fs::create_dir_all(&code).unwrap();
+        fs::create_dir(&data).unwrap();
+        let transcript = claude_home
+            .join("projects")
+            .join("d--synthetic-claude")
+            .join("00000000-0000-4000-8000-0000000000c1.jsonl");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let mut file = fs::File::create(&transcript).unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z",
+                "cwd":"D:\\synthetic-claude-workspace","message":{"content":"claude prompt original"}})
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"assistant","uuid":"a1","timestamp":"2026-01-01T00:01:00Z",
+                "message":{"content":[{"type":"text","text":"claude needle reply"}]}})
+        )
+        .unwrap();
+        let settings = Settings {
+            sources: vec![home.clone()],
+            vscode_sources: Some(Vec::new()),
+            codex_sources: Some(Vec::new()),
+            claude_sources: Some(vec![claude_home.clone()]),
+            ..Default::default()
+        };
+        persistence::save(&data.join("settings.json"), &settings).unwrap();
+        let reader = Runtime::new(data.clone());
+        let (sessions, _) = catalog(&reader);
+        let native = sessions
+            .iter()
+            .find(|session| session.candidate.key.agent == "claude")
+            .expect("The native Claude session was not indexed");
+        assert!(native.available && native.indexed);
+        assert_eq!(
+            native.workspace.as_deref(),
+            Some("D:\\synthetic-claude-workspace")
+        );
+        reader
+            .open(1, native.clone(), Cancellation::default())
+            .unwrap();
+        assert_eq!(opened(&reader, 1).len(), 2);
+        global(&reader, 1, "claude needle");
+        assert_eq!(live(&reader, 1).0.len(), 1);
+
+        // An existing host catalog that cannot be read stops native discovery for the next
+        // scan; the cached session stays openable and the index keeps its content.
+        fs::create_dir_all(code.join("globalStorage")).unwrap();
+        fs::write(
+            code.join("globalStorage").join("agent-host.db"),
+            b"not a database",
+        )
+        .unwrap();
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"user","uuid":"u2","timestamp":"2026-01-02T00:00:00Z",
+                "message":{"content":"appended claude turn"}})
+        )
+        .unwrap();
+        drop(file);
+        reader
+            .refresh(
+                settings.sources.clone(),
+                Some(vec![code.clone()]),
+                Some(Vec::new()),
+                Some(vec![claude_home.clone()]),
+            )
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            if let Ok(event) = reader
+                .events
+                .try_recv()
+                .or_else(|_| reader.catalog_events.try_recv())
+            {
+                match event {
+                    Event::Error(error) => {
+                        assert!(error.contains("agent host catalog"), "{error}");
+                        break;
+                    }
+                    Event::CatalogFinished { .. } => {
+                        panic!("The refresh ended without reporting the unreadable catalog")
+                    }
+                    _ => {}
+                }
+            }
+            assert!(start.elapsed() < Duration::from_secs(15), "Timed out");
+            thread::sleep(Duration::from_millis(3));
+        }
+        catalog(&reader);
+        // The appended turn waits for a readable catalog: nothing new was discovered.
+        global(&reader, 2, "appended claude turn");
+        assert!(live(&reader, 2).0.is_empty());
+        let cached = Store::open(&data.join("index.sqlite"))
+            .unwrap()
+            .sessions(TimeMode::Latest)
+            .unwrap()
+            .into_iter()
+            .find(|session| session.candidate.key.agent == "claude")
+            .unwrap();
+        assert!(cached.available && cached.indexed);
+        // Cached native sessions remain openable and reload through their own adapter.
+        reader
+            .reload(3, cached.clone(), Cancellation::default())
+            .unwrap();
+        assert_eq!(opened(&reader, 3).len(), 3);
+        reader.shutdown(settings).unwrap();
+        drop(reader);
+        directory.close().unwrap();
     }
 
     #[test]

@@ -40,10 +40,7 @@ fn group_bookmarks(
 ) -> Vec<(String, Vec<usize>)> {
     let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, bookmark) in bookmarks.iter().enumerate() {
-        if let Some((_, entries)) = groups
-            .iter_mut()
-            .find(|(key, _)| *key == bookmark.session)
-        {
+        if let Some((_, entries)) = groups.iter_mut().find(|(key, _)| *key == bookmark.session) {
             entries.push(index);
         } else {
             groups.push((bookmark.session.clone(), vec![index]));
@@ -89,15 +86,9 @@ impl Workbench {
     }
 
     pub(super) fn toggle_bookmark(&mut self, bookmark: Bookmark, cx: &mut Context<Self>) {
-        if let Some(index) =
-            self.settings
-                .bookmarks
-                .iter()
-                .position(|existing| {
-                    existing.session == bookmark.session
-                        && existing.message_id == bookmark.message_id
-                })
-        {
+        if let Some(index) = self.settings.bookmarks.iter().position(|existing| {
+            existing.session == bookmark.session && existing.message_id == bookmark.message_id
+        }) {
             self.settings.bookmarks.remove(index);
         } else {
             self.settings.bookmarks.push(bookmark);
@@ -242,28 +233,32 @@ impl Workbench {
             .pr_3()
             .py_1()
             .gap_1()
-            .when(row > 0, |header| header.border_t_1().border_color(cx.theme().border))
+            .when(row > 0, |header| {
+                header.border_t_1().border_color(cx.theme().border)
+            })
             .cursor_pointer()
             .hover(|style| style.bg(cx.theme().list_hover))
-            .child(div().w(px(22.)).flex_shrink_0().child(
-                Button::new(("bookmark-toggle", row))
-                    .icon(if collapsed {
-                        IconName::ChevronRight
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .ghost()
-                    .xsmall()
-                    .tooltip(if collapsed {
-                        "Show bookmarks"
-                    } else {
-                        "Hide bookmarks"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_bookmark_group(&toggle_key, cx);
-                    })),
-            ))
+            .child(
+                div().w(px(22.)).flex_shrink_0().child(
+                    Button::new(("bookmark-toggle", row))
+                        .icon(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .ghost()
+                        .xsmall()
+                        .tooltip(if collapsed {
+                            "Show bookmarks"
+                        } else {
+                            "Hide bookmarks"
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_bookmark_group(&toggle_key, cx);
+                        })),
+                ),
+            )
             .child(
                 div()
                     .flex_1()
@@ -292,7 +287,12 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn render_bookmark_entry(&self, row: usize, entry: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_bookmark_entry(
+        &self,
+        row: usize,
+        entry: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(bookmark) = self.settings.bookmarks.get(entry).cloned() else {
             return div().into_any_element();
         };
@@ -334,7 +334,12 @@ impl Workbench {
                                 bookmark.role.label()
                             )),
                     )
-                    .child(div().text_sm().line_clamp(2).child(bookmark.preview.clone())),
+                    .child(
+                        div()
+                            .text_sm()
+                            .line_clamp(2)
+                            .child(bookmark.preview.clone()),
+                    ),
             )
             .child(
                 div()
@@ -407,10 +412,7 @@ mod tests {
 
     #[test]
     fn rows_place_a_header_before_each_group_and_skip_collapsed_entries() {
-        let groups = group_bookmarks(
-            &[bookmark("b"), bookmark("a"), bookmark("b")],
-            time,
-        );
+        let groups = group_bookmarks(&[bookmark("b"), bookmark("a"), bookmark("b")], time);
         let rows = bookmark_rows(groups, &HashSet::new());
         assert_eq!(
             rows,

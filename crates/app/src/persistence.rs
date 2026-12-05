@@ -14,6 +14,8 @@ pub struct Settings {
     pub sources: Vec<PathBuf>,
     pub vscode_sources: Option<Vec<PathBuf>>,
     pub codex_sources: Option<Vec<PathBuf>>,
+    /// Claude Code homes: `None` means the default home, an empty list disables native Claude.
+    pub claude_sources: Option<Vec<PathBuf>>,
     pub mode: TimeMode,
     pub dark: Option<bool>,
     pub font_size: Option<f32>,
@@ -79,4 +81,31 @@ pub fn save(path: &Path, settings: &Settings) -> Result<()> {
         .map_err(|error| error.error)
         .context("Cannot save application settings")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_written_before_claude_sources_default_to_the_claude_home() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        fs::write(&path, br#"{"sources":[]}"#).unwrap();
+        let settings = load(&path).unwrap();
+        assert_eq!(settings.claude_sources, None);
+        assert_eq!(settings.codex_sources, None);
+    }
+
+    #[test]
+    fn explicit_empty_claude_sources_survive_a_save_and_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let settings = Settings {
+            claude_sources: Some(Vec::new()),
+            ..Default::default()
+        };
+        save(&path, &settings).unwrap();
+        assert_eq!(load(&path).unwrap().claude_sources, Some(Vec::new()));
+    }
 }

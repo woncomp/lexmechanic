@@ -150,6 +150,44 @@ pub(super) fn claude_transcripts(home: &Path) -> HashMap<String, PathBuf> {
     found
 }
 
+/// The Claude SDK transcripts a host catalog lists: `(sdk session id, host session id,
+/// tombstoned)`. Deleted host sessions keep owning their transcript so it does not reappear as
+/// standalone history; sessions the host merely discovered on disk (`external`) own nothing.
+pub(super) fn claude_sdk_sessions(user_root: &Path) -> Result<Vec<(String, String, bool)>> {
+    let database = open_read_only(&catalog_path(user_root))?;
+    let mut statement = database
+        .prepare(
+            "SELECT s.session_uri, c.provider_data, c.tombstoned
+         FROM sessions_v2 s
+         JOIN chats_v2 c ON c.owner_session_uri = s.session_uri AND c.chat_order = 0
+         WHERE s.provider = 'claude' AND COALESCE(s.external, 0) = 0",
+        )
+        .context("Cannot read the VS Code agent host catalog")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+        ))
+    })?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (uri, provider_data, tombstoned) = row?;
+        let Some(sdk) = text(parse(provider_data).get("sdkSessionId")) else {
+            continue;
+        };
+        let Some(host) = uri
+            .strip_prefix("claude:/")
+            .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+            .map(str::to_lowercase)
+        else {
+            continue;
+        };
+        found.push((sdk.to_lowercase(), host, tombstoned.unwrap_or(0) != 0));
+    }
+    Ok(found)
+}
+
 /// The Codex thread an agent-host session runs, from the host's per-session store.
 pub(super) fn codex_thread(user_root: &Path, session: &str) -> Option<String> {
     let store = user_root
