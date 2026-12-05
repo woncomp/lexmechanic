@@ -10,6 +10,7 @@ use crate::{
 };
 use gpui_kit::{
     assets::IconName as AssetIconName,
+    base::SelectableText,
     component::{
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
@@ -1566,13 +1567,21 @@ impl Workbench {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
         let warning = cx.theme().warning;
-        let stat_chip = |label: &str, value: String| {
+        let stat_chip = |label: &'static str, value: String| {
             h_flex()
                 .flex_shrink_0()
                 .items_baseline()
                 .gap_1()
-                .child(div().text_xs().text_color(muted).child(label.to_owned()))
-                .child(div().text_sm().child(value))
+                .child(
+                    div().text_xs().text_color(muted).child(SelectableText::new(
+                        format!("session-card-{label}-label"),
+                        label,
+                    )),
+                )
+                .child(div().text_sm().child(SelectableText::new(
+                    format!("session-card-{label}-value"),
+                    value,
+                )))
         };
 
         v_flex()
@@ -1601,9 +1610,13 @@ impl Workbench {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(agent_name),
+                                    .child(SelectableText::new("session-card-agent", agent_name)),
                             )
-                            .child(div().text_xs().text_color(muted).child(native_id)),
+                            .child(
+                                div().text_xs().text_color(muted).child(
+                                    SelectableText::new("session-card-native-id", native_id),
+                                ),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -1623,7 +1636,7 @@ impl Workbench {
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_clamp(2)
-                    .child(title),
+                    .child(SelectableText::new("session-card-title", title)),
             )
             .child(
                 div()
@@ -1633,7 +1646,7 @@ impl Workbench {
                     .text_ellipsis()
                     .text_sm()
                     .text_color(muted)
-                    .child(workspace),
+                    .child(SelectableText::new("session-card-workspace", workspace)),
             )
             .when_some(content_error, |card, error| {
                 card.child(
@@ -1641,7 +1654,10 @@ impl Workbench {
                         .flex_shrink_0()
                         .text_sm()
                         .text_color(warning)
-                        .child(format!("Content error · {error}")),
+                        .child(SelectableText::new(
+                            "session-card-content-error",
+                            format!("Content error · {error}"),
+                        )),
                 )
             })
             .child(
@@ -1677,7 +1693,10 @@ impl Workbench {
                     .text_ellipsis()
                     .text_xs()
                     .text_color(muted)
-                    .child(format!("Transcript · {events_path}")),
+                    .child(SelectableText::new(
+                        "session-card-transcript",
+                        format!("Transcript · {events_path}"),
+                    )),
             )
             .into_any_element()
     }
