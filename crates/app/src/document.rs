@@ -115,7 +115,10 @@ impl Document {
                 message.parts.len()
             };
             for part in 0..count {
-                self.rows.push(DocumentRow::Message { message: index, part });
+                self.rows.push(DocumentRow::Message {
+                    message: index,
+                    part,
+                });
             }
         }
         self.rows.push(DocumentRow::Spacer);
@@ -139,8 +142,10 @@ impl Document {
     /// row is already measured, and otherwise on the next frame; either way a refine pass
     /// corrects the residual offset on the following frames.
     pub fn align_row(&mut self, item_ix: usize) {
-        self.list
-            .scroll_to(ListOffset { item_ix, offset_in_item: px(0.) });
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
         self.pending_align = Some(PendingAlign::Jump(item_ix));
         self.apply_pending_align();
     }
@@ -166,7 +171,10 @@ impl Document {
                 }
                 self.pending_align = None;
                 self.list.scroll_by(-px(SESSION_CARD_HEIGHT));
-                self.pending_align = Some(PendingAlign::Refine { target, attempts: 0 });
+                self.pending_align = Some(PendingAlign::Refine {
+                    target,
+                    attempts: 0,
+                });
             }
             PendingAlign::Refine { target, attempts } => {
                 // Each frame paints a few more of the rows above the target, so the
@@ -308,7 +316,7 @@ mod tests {
             info: MessageInfo {
                 rowid,
                 ordinal,
-                role: if ordinal % 2 == 0 {
+                role: if ordinal.is_multiple_of(2) {
                     Role::User
                 } else {
                     Role::Assistant
@@ -320,7 +328,9 @@ mod tests {
                 attachment_names: Vec::new(),
             },
             native_id: native.to_owned(),
-            parts: (0..parts).map(|part| part * 10..part * 10 + 10).collect::<Vec<Range<usize>>>(),
+            parts: (0..parts)
+                .map(|part| part * 10..part * 10 + 10)
+                .collect::<Vec<Range<usize>>>(),
             attachment_names: Vec::new(),
         }
     }
@@ -328,10 +338,7 @@ mod tests {
     #[test]
     fn rebuild_pins_card_and_spacer_rows() {
         let mut document = Document::new("k".into());
-        document.messages = vec![
-            message(1, 0, "a", 2),
-            message(2, 1, "b", 1),
-        ];
+        document.messages = vec![message(1, 0, "a", 2), message(2, 1, "b", 1)];
         document.rebuild();
         assert_eq!(document.rows.first(), Some(&DocumentRow::Card));
         assert_eq!(document.rows.last(), Some(&DocumentRow::Spacer));

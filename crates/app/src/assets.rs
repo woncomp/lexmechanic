@@ -54,6 +54,7 @@ pub fn agent_icon(agent: &str, dark: bool) -> Option<&'static str> {
         "copilot-cli" => Some("agents/copilot-cli-light.svg"),
         "copilot-app" => Some("agents/copilot-app.png"),
         "claude" => Some("agents/claude.svg"),
+        "claude-desktop" => Some("agents/claude-desktop.png"),
         "codex" if dark => Some("agents/codex-dark.svg"),
         "codex" => Some("agents/codex-light.svg"),
         "vscode" => Some("agents/vscode.svg"),
@@ -82,6 +83,9 @@ impl AssetSource for Assets {
                 Some(include_bytes!("../../../assets/agents/copilot-app.png"))
             }
             "agents/claude.svg" => Some(include_bytes!("../../../assets/agents/claude.svg")),
+            "agents/claude-desktop.png" => {
+                Some(include_bytes!("../../../assets/agents/claude-desktop.png"))
+            }
             "agents/codex-light.svg" => {
                 Some(include_bytes!("../../../assets/agents/codex-light.svg"))
             }
@@ -121,6 +125,7 @@ impl AssetSource for Assets {
                 "agents/copilot-cli-dark.svg",
                 "agents/copilot-app.png",
                 "agents/claude.svg",
+                "agents/claude-desktop.png",
                 "agents/codex-light.svg",
                 "agents/codex-dark.svg",
                 "agents/vscode.svg",
@@ -148,6 +153,7 @@ mod tests {
             "copilot-cli",
             "copilot-app",
             "claude",
+            "claude-desktop",
             "codex",
             "vscode",
             "vscode-agents-copilot",

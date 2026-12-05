@@ -1,7 +1,5 @@
 use crate::{
-    document::{
-        CachedChunk, Document, DocumentRow, SESSION_CARD_HEIGHT, TRAILING_SPACER_HEIGHT,
-    },
+    document::{CachedChunk, Document, DocumentRow, SESSION_CARD_HEIGHT, TRAILING_SPACER_HEIGHT},
     persistence::{Bookmark, ReadingPosition, Settings},
     runtime::SEARCH_HIT_LIMIT,
     runtime::{Event, Runtime},
@@ -127,6 +125,7 @@ enum SourceKind {
     VsCode,
     Codex,
     Claude,
+    ClaudeDesktop,
 }
 
 #[derive(Clone)]
@@ -707,7 +706,10 @@ impl Workbench {
                             for part in 0..count {
                                 document.rows.insert(
                                     insert_at,
-                                    DocumentRow::Message { message: index, part },
+                                    DocumentRow::Message {
+                                        message: index,
+                                        part,
+                                    },
                                 );
                                 insert_at += 1;
                             }
@@ -727,12 +729,10 @@ impl Workbench {
                             .position(|message| message.native_id == position.message_id)
                     {
                         document.jump(index);
-                        if let Some(row_index) = document.rows.iter().position(
-                            |row| {
-                                matches!(row, DocumentRow::Message { message, part }
+                        if let Some(row_index) = document.rows.iter().position(|row| {
+                            matches!(row, DocumentRow::Message { message, part }
                                     if *message == index && *part == position.block)
-                            },
-                        ) {
+                        }) {
                             document.list.scroll_to(ListOffset {
                                 item_ix: row_index,
                                 offset_in_item: px(position.offset),
@@ -819,8 +819,7 @@ impl Workbench {
                                 message,
                                 part: row_part,
                             } => {
-                                document.messages[*message].info.rowid == rowid
-                                    && *row_part == part
+                                document.messages[*message].info.rowid == rowid && *row_part == part
                             }
                             _ => false,
                         }) {
@@ -1035,6 +1034,7 @@ impl Workbench {
             self.settings.vscode_sources.clone(),
             self.settings.codex_sources.clone(),
             self.settings.claude_sources.clone(),
+            self.settings.claude_desktop_sources.clone(),
         ));
         self.status = "Refreshing all sources, newest modified sessions first…".into();
         cx.notify();
@@ -1409,6 +1409,7 @@ impl Workbench {
                     SourceKind::VsCode => "Select VS Code User directory",
                     SourceKind::Codex => "Select Codex home directory",
                     SourceKind::Claude => "Select Claude home directory",
+                    SourceKind::ClaudeDesktop => "Select Claude Desktop local-agent data directory",
                     SourceKind::Copilot => "Select Copilot home directory (CLI / App)",
                 }
                 .into(),
@@ -1428,6 +1429,10 @@ impl Workbench {
                             SourceKind::Claude => {
                                 this.settings.claude_sources.get_or_insert_with(Vec::new)
                             }
+                            SourceKind::ClaudeDesktop => this
+                                .settings
+                                .claude_desktop_sources
+                                .get_or_insert_with(Vec::new),
                             SourceKind::Copilot => &mut this.settings.sources,
                         };
                         if !sources.contains(&path) {
@@ -1501,10 +1506,8 @@ impl Workbench {
         let Some(session) = self.sessions.get(&key).cloned() else {
             return div().into_any_element();
         };
-        let (message_count, user_count, assistant_count, total_bytes) = self
-            .document
-            .as_ref()
-            .map_or((0, 0, 0, 0), |document| {
+        let (message_count, user_count, assistant_count, total_bytes) =
+            self.document.as_ref().map_or((0, 0, 0, 0), |document| {
                 (
                     document.messages.len(),
                     document.user_count,
@@ -1524,7 +1527,10 @@ impl Workbench {
         let agent_icon = crate::assets::agent_icon(&agent, cx.theme().is_dark());
         let native_id = session.candidate.key.native.clone();
         let title = session.name.clone();
-        let workspace = session.workspace.clone().unwrap_or_else(|| "Unknown workspace".into());
+        let workspace = session
+            .workspace
+            .clone()
+            .unwrap_or_else(|| "Unknown workspace".into());
         let workspace = if session.available {
             workspace
         } else {
@@ -1542,17 +1548,21 @@ impl Workbench {
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string()
         });
-        let duration = session.created.value().zip(session.latest.value()).map(|(start, end)| {
-            let minutes = (end - start).num_minutes().max(0);
-            let days = minutes / (24 * 60);
-            let hours = (minutes / 60) % 24;
-            let minutes = minutes % 60;
-            match (days, hours, minutes) {
-                (0, 0, m) => format!("{m} min"),
-                (0, h, m) => format!("{h} h {m} min"),
-                (d, h, m) => format!("{d} d {h} h {m} min"),
-            }
-        });
+        let duration = session
+            .created
+            .value()
+            .zip(session.latest.value())
+            .map(|(start, end)| {
+                let minutes = (end - start).num_minutes().max(0);
+                let days = minutes / (24 * 60);
+                let hours = (minutes / 60) % 24;
+                let minutes = minutes % 60;
+                match (days, hours, minutes) {
+                    (0, 0, m) => format!("{m} min"),
+                    (0, h, m) => format!("{h} h {m} min"),
+                    (d, h, m) => format!("{d} d {h} h {m} min"),
+                }
+            });
         let total_size = {
             let bytes = total_bytes as f64;
             if bytes >= 1024. * 1024. {
@@ -1572,12 +1582,10 @@ impl Workbench {
                 .flex_shrink_0()
                 .items_baseline()
                 .gap_1()
-                .child(
-                    div().text_xs().text_color(muted).child(SelectableText::new(
-                        format!("session-card-{label}-label"),
-                        label,
-                    )),
-                )
+                .child(div().text_xs().text_color(muted).child(SelectableText::new(
+                    format!("session-card-{label}-label"),
+                    label,
+                )))
                 .child(div().text_sm().child(SelectableText::new(
                     format!("session-card-{label}-value"),
                     value,
@@ -1613,21 +1621,20 @@ impl Workbench {
                                     .child(SelectableText::new("session-card-agent", agent_name)),
                             )
                             .child(
-                                div().text_xs().text_color(muted).child(
-                                    SelectableText::new("session-card-native-id", native_id),
-                                ),
+                                div().text_xs().text_color(muted).child(SelectableText::new(
+                                    "session-card-native-id",
+                                    native_id,
+                                )),
                             ),
                     )
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("export")
-                                    .ghost()
-                                    .small()
-                                    .label("Export Markdown")
-                                    .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-                            ),
+                        h_flex().gap_2().child(
+                            Button::new("export")
+                                .ghost()
+                                .small()
+                                .label("Export Markdown")
+                                .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                        ),
                     ),
             )
             .child(
@@ -1649,16 +1656,12 @@ impl Workbench {
                     .child(SelectableText::new("session-card-workspace", workspace)),
             )
             .when_some(content_error, |card, error| {
-                card.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .text_color(warning)
-                        .child(SelectableText::new(
-                            "session-card-content-error",
-                            format!("Content error · {error}"),
-                        )),
-                )
+                card.child(div().flex_shrink_0().text_sm().text_color(warning).child(
+                    SelectableText::new(
+                        "session-card-content-error",
+                        format!("Content error · {error}"),
+                    ),
+                ))
             })
             .child(
                 h_flex()
@@ -1668,7 +1671,9 @@ impl Workbench {
                     .content_start()
                     .child(stat_chip(
                         "Messages",
-                        format!("{message_count} · {user_count} user / {assistant_count} assistant"),
+                        format!(
+                            "{message_count} · {user_count} user / {assistant_count} assistant"
+                        ),
                     ))
                     .child(stat_chip(
                         "Duration",
@@ -1710,8 +1715,10 @@ impl Workbench {
         let Some(document) = &mut self.document else {
             return div().into_any_element();
         };
-        let Some(DocumentRow::Message { message: message_index, part }) =
-            document.rows.get(index).copied()
+        let Some(DocumentRow::Message {
+            message: message_index,
+            part,
+        }) = document.rows.get(index).copied()
         else {
             return div().into_any_element();
         };
@@ -2244,6 +2251,15 @@ impl Workbench {
                             })),
                     )
                     .child(
+                        Button::new("choose-claude-desktop-source")
+                            .ghost()
+                            .small()
+                            .label("Add Claude Desktop data…")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pick_source(SourceKind::ClaudeDesktop, cx)
+                            })),
+                    )
+                    .child(
                         Button::new("default-source")
                             .ghost()
                             .small()
@@ -2253,6 +2269,7 @@ impl Workbench {
                                 this.settings.vscode_sources = None;
                                 this.settings.codex_sources = None;
                                 this.settings.claude_sources = None;
+                                this.settings.claude_desktop_sources = None;
                                 this.save_due = Some(Instant::now());
                                 this.refresh(cx);
                             })),
@@ -2374,6 +2391,25 @@ impl Workbench {
                         None => "Claude: CLAUDE_CONFIG_DIR or ~/.claude".to_owned(),
                         Some(roots) => format!(
                             "Claude: {}",
+                            roots
+                                .iter()
+                                .map(|root| root.display().to_string())
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        ),
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(match &self.settings.claude_desktop_sources {
+                        None => {
+                            "Claude Desktop: %LOCALAPPDATA%\\Claude-3p\\local-agent-mode-sessions"
+                                .to_owned()
+                        }
+                        Some(roots) => format!(
+                            "Claude Desktop: {}",
                             roots
                                 .iter()
                                 .map(|root| root.display().to_string())

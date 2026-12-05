@@ -39,6 +39,7 @@ $codeSources = if ($VsCodeUser) { @((Resolve-Path -LiteralPath $VsCodeUser).Path
     sources = @($env:COPILOT_HOME)
     vscode_sources = @($codeSources)
     claude_sources = @()
+    claude_desktop_sources = @()
 } | ConvertTo-Json |
     Set-Content -LiteralPath (Join-Path $DataDirectory 'settings.json') -Encoding utf8NoBOM
 $executablePath = (Resolve-Path -LiteralPath $Executable).Path

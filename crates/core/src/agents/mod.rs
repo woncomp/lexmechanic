@@ -1,4 +1,5 @@
 pub mod claude;
+pub mod claude_desktop;
 pub mod codex;
 pub mod copilot_app;
 pub mod copilot_cli;
@@ -23,6 +24,9 @@ pub fn adapter_for(candidate: &Candidate) -> anyhow::Result<Arc<dyn AgentAdapter
         "copilot-cli" => Ok(Arc::new(copilot_cli::CopilotCli::for_candidate(candidate)?)),
         "copilot-app" => Ok(Arc::new(copilot_app::CopilotApp::for_candidate(candidate)?)),
         "claude" => Ok(Arc::new(claude::Claude::for_candidate(candidate)?)),
+        "claude-desktop" => Ok(Arc::new(claude_desktop::ClaudeDesktop::for_candidate(
+            candidate,
+        )?)),
         "codex" => Ok(Arc::new(codex::Codex::for_candidate(candidate)?)),
         "vscode" => Ok(Arc::new(vscode::VsCode::for_candidate(candidate)?)),
         agent if vscode_agents::Driver::from_agent(agent).is_some() => Ok(Arc::new(
@@ -37,6 +41,7 @@ pub fn agent_name(id: &str) -> &str {
         "copilot-cli" => "Copilot CLI",
         "copilot-app" => "Copilot App",
         "claude" => "Claude Code",
+        "claude-desktop" => "Claude Desktop",
         "codex" => "Codex",
         "vscode" => "VS Code",
         "vscode-agents-copilot" => "VS Code Agents - Copilot",

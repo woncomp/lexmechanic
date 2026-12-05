@@ -4,6 +4,7 @@ use lexmechanic_core::{
     agents::{
         AgentAdapter,
         claude::Claude,
+        claude_desktop::ClaudeDesktop,
         codex::Codex,
         copilot_app::CopilotApp,
         copilot_cli::CopilotCli,
@@ -158,6 +159,7 @@ enum ControlCommand {
         Option<Vec<PathBuf>>,
         Option<Vec<PathBuf>>,
         Option<Vec<PathBuf>>,
+        Option<Vec<PathBuf>>,
     ),
     Save(Settings),
     Clear,
@@ -281,6 +283,7 @@ impl Runtime {
                     let mut vscode_roots = settings.vscode_sources;
                     let mut codex_roots = settings.codex_sources;
                     let mut claude_roots = settings.claude_sources;
+                    let mut claude_desktop_roots = settings.claude_desktop_sources;
                     let mut run_id = 1;
                     emit(&sender, Event::CatalogStarted { run_id }, &worker_stop)?;
                     let mut scan = Some(begin_scan(
@@ -288,6 +291,7 @@ impl Runtime {
                         vscode_roots.as_deref(),
                         codex_roots.as_deref(),
                         claude_roots.as_deref(),
+                        claude_desktop_roots.as_deref(),
                         writer.clone(),
                         &sender,
                         &worker_stop,
@@ -295,13 +299,20 @@ impl Runtime {
                     while !worker_stop.is_cancelled() {
                         while let Ok(command) = commands.try_recv() {
                             match command {
-                                ControlCommand::Refresh(sources, vscode, codex, claude) => {
+                                ControlCommand::Refresh(
+                                    sources,
+                                    vscode,
+                                    codex,
+                                    claude,
+                                    claude_desktop,
+                                ) => {
                                     scan.take();
                                     indexing.store(true, Ordering::SeqCst);
                                     roots = sources;
                                     vscode_roots = vscode;
                                     codex_roots = codex;
                                     claude_roots = claude;
+                                    claude_desktop_roots = claude_desktop;
                                     run_id += 1;
                                     emit(&sender, Event::CatalogStarted { run_id }, &worker_stop)?;
                                     scan = Some(begin_scan(
@@ -309,6 +320,7 @@ impl Runtime {
                                         vscode_roots.as_deref(),
                                         codex_roots.as_deref(),
                                         claude_roots.as_deref(),
+                                        claude_desktop_roots.as_deref(),
                                         writer.clone(),
                                         &sender,
                                         &worker_stop,
@@ -343,6 +355,7 @@ impl Runtime {
                                         vscode_roots.as_deref(),
                                         codex_roots.as_deref(),
                                         claude_roots.as_deref(),
+                                        claude_desktop_roots.as_deref(),
                                         writer.clone(),
                                         &sender,
                                         &worker_stop,
@@ -414,9 +427,16 @@ impl Runtime {
         vscode: Option<Vec<PathBuf>>,
         codex: Option<Vec<PathBuf>>,
         claude: Option<Vec<PathBuf>>,
+        claude_desktop: Option<Vec<PathBuf>>,
     ) -> Result<()> {
         self.control
-            .try_send(ControlCommand::Refresh(sources, vscode, codex, claude))
+            .try_send(ControlCommand::Refresh(
+                sources,
+                vscode,
+                codex,
+                claude,
+                claude_desktop,
+            ))
             .context("Refresh queue is busy")
     }
     pub fn save(&self, settings: Settings) -> Result<()> {
@@ -573,11 +593,13 @@ fn emit(sender: &SyncSender<Event>, mut event: Event, stop: &Cancellation) -> Re
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn begin_scan(
     sources: &[PathBuf],
     vscode_sources: Option<&[PathBuf]>,
     codex_sources: Option<&[PathBuf]>,
     claude_sources: Option<&[PathBuf]>,
+    claude_desktop_sources: Option<&[PathBuf]>,
     writer: SharedWriter,
     sender: &SyncSender<Event>,
     stop: &Cancellation,
@@ -696,6 +718,18 @@ fn begin_scan(
             }
         }
         Err(error) => emit(sender, Event::Error(format!("{error:#}")), stop)?,
+    }
+    // Desktop owns a separate catalog and remains available even if VS Code ownership fails.
+    let claude_desktop_roots = match claude_desktop_sources {
+        Some(roots) => roots.to_vec(),
+        None => vec![lexmechanic_core::agents::claude_desktop::default_home()?],
+    };
+    for root in claude_desktop_roots {
+        if claude_desktop_sources.is_some() || root.is_dir() {
+            claude_adapters.push(
+                ClaudeDesktop::new(&root).map(|adapter| Arc::new(adapter) as Arc<dyn AgentAdapter>),
+            );
+        }
     }
     for adapter in vscode_adapters {
         match adapter {
@@ -1337,6 +1371,7 @@ mod tests {
                 vscode_sources: Some(Vec::new()),
                 codex_sources: Some(Vec::new()),
                 claude_sources: Some(Vec::new()),
+                claude_desktop_sources: Some(Vec::new()),
                 ..Default::default()
             };
             persistence::save(&data.join("settings.json"), &settings).unwrap();
@@ -1591,6 +1626,7 @@ mod tests {
                 Some(Vec::new()),
                 Some(Vec::new()),
                 Some(Vec::new()),
+                Some(Vec::new()),
             )
             .unwrap();
         catalog(&reader);
@@ -1629,6 +1665,7 @@ mod tests {
         reader
             .refresh(
                 fixture.settings.sources.clone(),
+                Some(Vec::new()),
                 Some(Vec::new()),
                 Some(Vec::new()),
                 Some(Vec::new()),
@@ -1729,6 +1766,7 @@ mod tests {
                 Some(Vec::new()),
                 Some(Vec::new()),
                 Some(Vec::new()),
+                Some(Vec::new()),
             )
             .unwrap();
         catalog(&reader);
@@ -1752,6 +1790,7 @@ mod tests {
             reader
                 .refresh(
                     fixture.settings.sources.clone(),
+                    Some(Vec::new()),
                     Some(Vec::new()),
                     Some(Vec::new()),
                     Some(Vec::new()),
@@ -1822,6 +1861,7 @@ mod tests {
             vscode_sources: Some(Vec::new()),
             codex_sources: Some(Vec::new()),
             claude_sources: Some(vec![claude_home.clone()]),
+            claude_desktop_sources: Some(Vec::new()),
             ..Default::default()
         };
         persistence::save(&data.join("settings.json"), &settings).unwrap();
@@ -1869,6 +1909,7 @@ mod tests {
                 Some(vec![code.clone()]),
                 Some(Vec::new()),
                 Some(vec![claude_home.clone()]),
+                Some(Vec::new()),
             )
             .unwrap();
         let start = Instant::now();
@@ -1909,6 +1950,83 @@ mod tests {
             .reload(3, cached.clone(), Cancellation::default())
             .unwrap();
         assert_eq!(opened(&reader, 3).len(), 3);
+        reader.shutdown(settings).unwrap();
+        drop(reader);
+        directory.close().unwrap();
+    }
+
+    #[test]
+    fn desktop_claude_sessions_index_from_their_own_catalog() {
+        const DESKTOP: &str = "17d5ae8e-d161-45ec-b902-a200a4441309";
+        const CLI: &str = "7ac4cac0-1563-43a2-affe-29789282f79b";
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("source");
+        let desktop = directory.path().join("local-agent-mode-sessions");
+        let data = directory.path().join("app");
+        fs::create_dir_all(home.join("session-state")).unwrap();
+        fs::create_dir(&data).unwrap();
+        let bucket = desktop.join("96e58ca2").join("00000000");
+        let transcript = bucket
+            .join(&DESKTOP[..8])
+            .join(".claude")
+            .join("projects")
+            .join("session")
+            .join(format!("{CLI}.jsonl"));
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        let mut file = fs::File::create(&transcript).unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"user","uuid":"u1","timestamp":"2026-01-01T00:00:00Z",
+                "cwd":"C:\\internal\\host-cwd","message":{"content":"desktop prompt"}})
+        )
+        .unwrap();
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"type":"assistant","uuid":"a1","timestamp":"2026-01-01T00:01:00Z",
+                "message":{"content":[{"type":"text","text":"desktop reply"}]}})
+        )
+        .unwrap();
+        drop(file);
+        fs::write(
+            bucket.join(format!("local_{DESKTOP}.json")),
+            serde_json::to_vec(&serde_json::json!({
+                "sessionId": format!("local_{DESKTOP}"),
+                "cliSessionId": CLI,
+                "title": "Desktop catalog title",
+                "userSelectedFolders": ["D:\\selected-workspace"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let settings = Settings {
+            sources: vec![home.clone()],
+            vscode_sources: Some(Vec::new()),
+            codex_sources: Some(Vec::new()),
+            claude_sources: Some(Vec::new()),
+            claude_desktop_sources: Some(vec![desktop.clone()]),
+            ..Default::default()
+        };
+        persistence::save(&data.join("settings.json"), &settings).unwrap();
+
+        let reader = Runtime::new(data.clone());
+        let (sessions, _) = catalog(&reader);
+        let desktop_session = sessions
+            .iter()
+            .find(|session| session.candidate.key.agent == "claude-desktop")
+            .expect("The Claude Desktop session was not indexed");
+        assert_eq!(desktop_session.name, "Desktop catalog title");
+        assert_eq!(
+            desktop_session.workspace.as_deref(),
+            Some("D:\\selected-workspace")
+        );
+        assert!(desktop_session.available && desktop_session.indexed);
+        reader
+            .open(1, desktop_session.clone(), Cancellation::default())
+            .unwrap();
+        assert_eq!(opened(&reader, 1).len(), 2);
         reader.shutdown(settings).unwrap();
         drop(reader);
         directory.close().unwrap();

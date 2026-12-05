@@ -91,6 +91,7 @@ fn conversation(home: &Path, session: &str) -> PathBuf {
 }
 
 /// A minimal agent host catalog: `(uri, provider, external, sdkSessionId, tombstoned, title)`.
+#[allow(clippy::type_complexity)]
 fn host_catalog(database: &Path, rows: &[(&str, &str, i64, Option<&str>, bool, Option<&str>)]) {
     fs::create_dir_all(database.parent().unwrap()).unwrap();
     let connection = Connection::open(database).unwrap();
