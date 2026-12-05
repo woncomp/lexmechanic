@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const PARSER_VERSION: i64 = 1;
 
 pub struct Store {
@@ -112,6 +112,17 @@ impl Store {
                         VALUES('delete',old.id,old.folded);
                 END;
                 PRAGMA user_version=2; COMMIT;",
+            )?;
+        }
+        // Session summaries persisted before `assistant_messages` existed count from their
+        // indexed messages; later counts are recomputed when indexing reaches the end.
+        if version == 2 {
+            connection.execute_batch(
+                "BEGIN;
+                UPDATE sessions SET data=json_set(data,'$.assistant_messages',
+                    (SELECT COUNT(*) FROM messages
+                     WHERE messages.session=sessions.id AND messages.role='Assistant'));
+                PRAGMA user_version=3; COMMIT;",
             )?;
         }
         Ok(Self { connection })
@@ -410,6 +421,13 @@ impl Store {
                 .map(|value| serde_json::from_str(&value))
                 .transpose()?
                 .unwrap_or(MessageTime::Missing);
+            // The transcript ended, so the indexed messages are the whole conversation and
+            // the count is final; re-indexing from scratch recounts from the same query.
+            session.assistant_messages = tx.query_row(
+                "SELECT COUNT(*) FROM messages WHERE session=?1 AND role='Assistant'",
+                [&key],
+                |row| read_usize(row, 0),
+            )?;
         }
         session.indexed = batch.eof;
         tx.execute(

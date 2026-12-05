@@ -117,6 +117,10 @@ pub struct Session {
     pub available: bool,
     #[serde(default)]
     pub content_error: Option<String>,
+    /// Assistant messages of the main conversation, counted from the index once it
+    /// reached the end of the transcript. Unknown (zero) before that.
+    #[serde(default)]
+    pub assistant_messages: usize,
 }
 
 impl Session {
@@ -131,7 +135,20 @@ impl Session {
             indexed: false,
             available: false,
             content_error: Some(reason),
+            assistant_messages: 0,
         }
+    }
+
+    /// Whether the session list hides the session by default. Only a fully indexed session
+    /// is known to have no assistant messages; while indexing is under way the count is
+    /// still unknown, so such sessions stay listed until their transcript ends.
+    pub fn excluded_by_default(&self) -> bool {
+        self.indexed && self.assistant_messages == 0
+    }
+
+    /// Why [`Session::excluded_by_default`] holds, for display in the session info card.
+    pub fn exclusion_reason(&self) -> &'static str {
+        "0 assistant messages"
     }
 
     pub fn time(&self, mode: TimeMode) -> Option<DateTime<Utc>> {

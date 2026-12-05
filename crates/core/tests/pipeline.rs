@@ -994,3 +994,51 @@ fn unavailable_sessions_take_the_full_summarize_path_and_recover() {
     assert!(sessions[0].available);
     assert!(sessions[0].indexed);
 }
+
+#[test]
+fn assistant_message_counts_are_final_at_eof_and_backfill_when_reopening_an_older_index() {
+    let fixture = Fixture::new();
+    let a = fixture.session(
+        A,
+        &[
+            start(),
+            msg("user.message", "2026-01-01T00:01:00Z", "question"),
+            msg("assistant.message", "2026-01-01T00:02:00Z", "answer one"),
+            msg("user.message", "2026-01-01T00:03:00Z", "follow-up"),
+            msg("assistant.message", "2026-01-01T00:04:00Z", "answer two"),
+        ],
+    );
+    let b = fixture.session(
+        B,
+        &[
+            start(),
+            msg("user.message", "2026-01-02T00:00:00Z", "only asked"),
+        ],
+    );
+    let mut store = Store::open(&fixture.database).unwrap();
+    let a = fixture.index(&mut store, &a);
+    let b = fixture.index(&mut store, &b);
+    assert_eq!(a.assistant_messages, 2);
+    assert!(!a.excluded_by_default());
+    assert_eq!(b.assistant_messages, 0);
+    assert!(b.excluded_by_default());
+    drop(store);
+
+    // An index written before `assistant_messages` was persisted reopens at schema
+    // version 2; opening it again counts the already-indexed messages back in.
+    rusqlite::Connection::open(&fixture.database)
+        .unwrap()
+        .execute_batch(
+            "PRAGMA user_version=2;
+             UPDATE sessions SET data=json_remove(data,'$.assistant_messages');",
+        )
+        .unwrap();
+    let store = Store::open(&fixture.database).unwrap();
+    for (original, count) in [(&a, 2), (&b, 0)] {
+        let restored = store
+            .session(&original.candidate.key.storage_key())
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.assistant_messages, count);
+    }
+}

@@ -38,6 +38,8 @@ pub struct SessionTable {
     pub widths: Vec<f32>,
     pub sort_column: usize,
     pub descending: bool,
+    /// Debug switch that lists sessions hidden by default for having no assistant messages.
+    pub show_excluded: bool,
     pub owner: WeakEntity<Workbench>,
 }
 
@@ -145,6 +147,7 @@ impl SessionTable {
             self.agent_filter.as_deref(),
             self.days,
             self.mode,
+            self.show_excluded,
         );
     }
 
@@ -200,13 +203,15 @@ fn filtered_indices(
     agent_filter: Option<&str>,
     days: Option<i64>,
     mode: TimeMode,
+    show_excluded: bool,
 ) -> Vec<usize> {
     let filter = filter.to_lowercase();
     let cutoff = days.map(|days| chrono::Utc::now() - chrono::Duration::days(days));
     rows.iter()
         .enumerate()
         .filter(|(_, session)| {
-            agent_filter.is_none_or(|agent| session.candidate.key.agent == agent)
+            (show_excluded || !session.excluded_by_default())
+                && agent_filter.is_none_or(|agent| session.candidate.key.agent == agent)
                 && (filter.is_empty()
                     || session
                         .workspace
@@ -383,13 +388,22 @@ impl TableDelegate for SessionTable {
                 _ => session.name.clone(),
             })
             .unwrap_or_default();
-        div()
+        // Debug-shown sessions that are hidden by default stand out by their red name.
+        let excluded = column != DATE_COLUMN
+            && column != WORKSPACE_COLUMN
+            && self
+                .at(row)
+                .is_some_and(|session| session.excluded_by_default());
+        let mut cell = div()
             .id(("session-cell", row * 4 + column))
             .text_sm()
             .overflow_hidden()
             .text_ellipsis()
-            .child(label)
-            .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
+            .child(label);
+        if excluded {
+            cell = cell.text_color(cx.theme().danger);
+        }
+        cell.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
             .into_any_element()
     }
 
@@ -438,6 +452,7 @@ mod tests {
             indexed: false,
             available: true,
             content_error: None,
+            assistant_messages: 0,
         }
     }
 
@@ -445,6 +460,62 @@ mod tests {
         session.candidate.key.agent = agent.into();
         session.name = name.into();
         session
+    }
+
+    /// A fully indexed session whose transcript produced no assistant messages.
+    fn excluded(session: Session) -> Session {
+        let mut session = session;
+        session.indexed = true;
+        session.assistant_messages = 0;
+        session
+    }
+
+    #[test]
+    fn sessions_without_assistant_messages_are_hidden_unless_debug_shows_them() {
+        let visible = session("2099-01-02T12:00:00Z", "2099-01-02T11:00:00Z");
+        let mut indexed = visible.clone();
+        indexed.indexed = true;
+        indexed.assistant_messages = 3;
+        let mut indexing = visible.clone();
+        indexing.indexed = false;
+        indexing.assistant_messages = 0;
+        let rows = vec![
+            Arc::new(excluded(visible)),
+            Arc::new(indexed),
+            Arc::new(indexing),
+        ];
+
+        assert_eq!(
+            filtered_indices(&rows, "", None, None, TimeMode::Latest, false),
+            vec![1, 2]
+        );
+        assert_eq!(
+            filtered_indices(&rows, "", None, None, TimeMode::Latest, true),
+            vec![0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn excluded_sessions_still_respond_to_the_other_filters() {
+        let mut named = excluded(session("2099-01-02T12:00:00Z", "2099-01-02T11:00:00Z"));
+        named.name = "Release plan".into();
+        let rows = vec![Arc::new(named)];
+        assert_eq!(
+            filtered_indices(&rows, "release", None, None, TimeMode::Latest, true),
+            vec![0]
+        );
+        assert_eq!(
+            filtered_indices(&rows, "release", None, None, TimeMode::Latest, false),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            filtered_indices(&rows, "", None, Some(7), TimeMode::Latest, true),
+            vec![0]
+        );
+        assert_eq!(
+            filtered_indices(&rows, "", None, Some(7), TimeMode::Latest, false),
+            Vec::<usize>::new()
+        );
     }
 
     #[test]
@@ -473,15 +544,22 @@ mod tests {
         ];
 
         assert_eq!(
-            filtered_indices(&rows, "", None, None, TimeMode::Latest),
+            filtered_indices(&rows, "", None, None, TimeMode::Latest, false),
             vec![0, 1, 2, 3]
         );
         assert_eq!(
-            filtered_indices(&rows, "", Some("codex"), None, TimeMode::Latest),
+            filtered_indices(&rows, "", Some("codex"), None, TimeMode::Latest, false),
             vec![0, 2, 3]
         );
         assert_eq!(
-            filtered_indices(&rows, "release", Some("codex"), Some(7), TimeMode::Latest),
+            filtered_indices(
+                &rows,
+                "release",
+                Some("codex"),
+                Some(7),
+                TimeMode::Latest,
+                false
+            ),
             vec![0]
         );
     }

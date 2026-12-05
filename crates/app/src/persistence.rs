@@ -27,6 +27,9 @@ pub struct Settings {
     pub column_widths: Vec<f32>,
     pub sidebar_width: Option<f32>,
     pub bookmarks: Vec<Bookmark>,
+    /// Debug switch: also list sessions that are hidden by default because they have no
+    /// assistant messages (see `Session::excluded_by_default`).
+    pub show_excluded_sessions: bool,
 }
 
 /// A user bookmark on a single message, identified by its session and native message id so it

@@ -15,6 +15,7 @@ use gpui_kit::{
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
         resizable::{ResizableState, h_resizable, resizable_panel},
         scroll::ScrollableElement,
+        switch::Switch,
         tab::{Tab, TabBar},
         table::{DataTable, TableEvent, TableState},
         text::{RangeHighlight, TextView, TextViewState},
@@ -251,6 +252,7 @@ impl Workbench {
                     widths: Vec::new(),
                     sort_column: DATE_COLUMN,
                     descending: true,
+                    show_excluded: false,
                     owner,
                 },
                 window,
@@ -531,6 +533,7 @@ impl Workbench {
                     self.table.update(cx, |table, cx| {
                         table.delegate_mut().mode = settings.mode;
                         table.delegate_mut().widths = settings.column_widths.clone();
+                        table.delegate_mut().show_excluded = settings.show_excluded_sessions;
                         table.refresh(cx);
                     });
                     self.settings = settings;
@@ -1545,6 +1548,12 @@ impl Workbench {
             format!("{workspace} · source unavailable (cached)")
         };
         let content_error = session.content_error.clone();
+        let excluded_note = session.excluded_by_default().then(|| {
+            format!(
+                "Session excluded by default due to {}",
+                session.exclusion_reason()
+            )
+        });
         let events_path = session.candidate.events_path.display().to_string();
         let events_path = events_path
             .strip_prefix(r"\\?\")
@@ -1674,6 +1683,15 @@ impl Workbench {
                         format!("Content error · {error}"),
                     ),
                 ))
+            })
+            .when_some(excluded_note, |card, note| {
+                card.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .text_color(warning)
+                        .child(SelectableText::new("session-card-excluded", note)),
+                )
             })
             .child(
                 h_flex()
@@ -2340,6 +2358,25 @@ impl Workbench {
                             .small()
                             .label("Clear local index")
                             .on_click(cx.listener(|this, _, _, cx| this.clear_index(cx))),
+                    )
+                    .child(
+                        Switch::new("show-excluded-sessions")
+                            .label("Debug: Show Excluded Sessions")
+                            .checked(self.settings.show_excluded_sessions)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.settings.show_excluded_sessions = *checked;
+                                this.save_due = Some(Instant::now());
+                                this.table.update(cx, |table, cx| {
+                                    SessionTable::update_rows(
+                                        table,
+                                        |data| {
+                                            data.show_excluded = *checked;
+                                            data.refilter();
+                                        },
+                                        cx,
+                                    );
+                                });
+                            })),
                     ),
             )
             .child(

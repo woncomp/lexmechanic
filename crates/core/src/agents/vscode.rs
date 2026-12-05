@@ -297,6 +297,7 @@ impl AgentAdapter for VsCode {
             indexed: false,
             available: true,
             content_error: None,
+            assistant_messages: 0,
         })
     }
 

@@ -284,6 +284,7 @@ impl AgentAdapter for CopilotApp {
                 indexed: false,
                 available: false,
                 content_error: Some("Local session transcript was not found".into()),
+                assistant_messages: 0,
             }
         };
         let directory = candidate

@@ -361,6 +361,7 @@ pub(super) fn summarize_log(
         indexed: false,
         available: true,
         content_error: None,
+        assistant_messages: 0,
     };
     let mut reader = BufReader::new(File::open(&candidate.events_path)?.take(candidate.size));
     let mut line = Vec::new();
