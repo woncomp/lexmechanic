@@ -186,14 +186,15 @@ impl Fixture {
 }
 
 fn scan_once(adapters: Vec<Arc<dyn AgentAdapter>>, index: &Path) {
+    let adapter_count = adapters.len();
     let handle = scan::start(adapters, index.to_owned()).unwrap();
-    loop {
-        match handle.events.recv_timeout(Duration::from_secs(10)).unwrap() {
-            ScanEvent::Finished { error, .. } => {
-                assert!(error.is_none(), "{error:?}");
-                break;
-            }
-            _ => {}
+    let mut finished = 0;
+    while finished < adapter_count {
+        if let ScanEvent::Finished { error, .. } =
+            handle.events.recv_timeout(Duration::from_secs(10)).unwrap()
+        {
+            assert!(error.is_none(), "{error:?}");
+            finished += 1;
         }
     }
 }
@@ -293,17 +294,19 @@ fn duplicate_session_ids_keep_the_newest_transcript_and_report_the_other() {
 fn summaries_prefer_the_latest_ai_title_then_the_first_prompt_then_the_id() {
     let fixtures = Fixture::new();
     // The latest ai-title in file order wins, even after the first prompt was found.
+    let path = transcript(&fixtures.home, "d--titled", NATIVE);
     write_lines(
-        &transcript(&fixtures.home, "d--titled", NATIVE),
+        &path,
         &[
             prompt("u1", "first prompt"),
             reply("a1", "hi", None),
-            json!({"type": "ai-title", "title": "Stale name"}),
+            json!({"type": "ai-title", "aiTitle": "Stale name"}),
             prompt("u2", "second prompt"),
-            json!({"type": "ai-title", "title": ""}),
-            json!({"type": "ai-title", "title": "Latest name"}),
+            json!({"type": "ai-title", "aiTitle": ""}),
+            json!({"type": "ai-title", "aiTitle": "Latest name"}),
         ],
     );
+    set_modified(&path, Duration::from_secs(0));
     let session = fixtures
         .adapter()
         .summarize(&fixtures.candidates().remove(0), &Cancellation::default())
@@ -311,10 +314,12 @@ fn summaries_prefer_the_latest_ai_title_then_the_first_prompt_then_the_id() {
     assert_eq!(session.name, "Latest name");
 
     // Without an ai-title the first visible user prompt names the session.
+    let path = transcript(&fixtures.home, "d--untitled", NATIVE);
     write_lines(
-        &transcript(&fixtures.home, "d--untitled", NATIVE),
+        &path,
         &[prompt("u1", "first prompt"), reply("a1", "hi", None)],
     );
+    set_modified(&path, Duration::from_secs(60));
     let session = fixtures
         .adapter()
         .summarize(&fixtures.candidates().remove(0), &Cancellation::default())
@@ -322,15 +327,40 @@ fn summaries_prefer_the_latest_ai_title_then_the_first_prompt_then_the_id() {
     assert_eq!(session.name, "first prompt");
 
     // Nothing visible at all: the UUID prefix remains.
+    let path = transcript(&fixtures.home, "d--empty", NATIVE);
     write_lines(
-        &transcript(&fixtures.home, "d--empty", NATIVE),
+        &path,
         &[json!({"type": "system", "content": "bookkeeping"})],
     );
+    set_modified(&path, Duration::from_secs(120));
     let session = fixtures
         .adapter()
         .summarize(&fixtures.candidates().remove(0), &Cancellation::default())
         .unwrap();
     assert_eq!(session.name, &NATIVE[..8]);
+}
+
+#[test]
+fn summaries_find_ai_titles_written_between_turns() {
+    let fixtures = Fixture::new();
+    write_lines(
+        &transcript(&fixtures.home, "d--titled", NATIVE),
+        &[
+            prompt("u1", "first prompt"),
+            reply("a1", "first reply", None),
+            json!({"type": "ai-title", "aiTitle": "Stale name"}),
+            prompt("u2", "second prompt"),
+            json!({"type": "ai-title", "aiTitle": "Latest name"}),
+            // Claude can write a title asynchronously before the next reply arrives.
+            reply("a2", "later reply", None),
+        ],
+    );
+
+    let session = fixtures
+        .adapter()
+        .summarize(&fixtures.candidates().remove(0), &Cancellation::default())
+        .unwrap();
+    assert_eq!(session.name, "Latest name");
 }
 
 #[test]
@@ -740,4 +770,39 @@ fn rescans_of_unchanged_transcripts_keep_the_index_stable() {
             .len(),
         count
     );
+}
+
+#[test]
+fn legacy_cached_names_are_refreshed_without_reimporting_messages() {
+    let fixtures = Fixture::new();
+    write_lines(
+        &transcript(&fixtures.home, "d--titled", NATIVE),
+        &[
+            prompt("u1", "first prompt"),
+            reply("a1", "first reply", None),
+            json!({"type": "ai-title", "aiTitle": "Latest name"}),
+            prompt("u2", "second prompt"),
+            reply("a2", "later reply", None),
+        ],
+    );
+    let adapter = Arc::new(fixtures.adapter());
+    scan_once(vec![adapter.clone()], &fixtures.index);
+
+    // Simulate a row written before aiTitle support. The old fallback name must be repaired even
+    // though the transcript itself has not changed.
+    let mut store = Store::open(&fixtures.index).unwrap();
+    let mut legacy = store.sessions(TimeMode::Latest).unwrap().remove(0);
+    let key = legacy.candidate.key.storage_key();
+    let count = store.message_infos(&key).unwrap().len();
+    legacy.name = "first prompt".into();
+    legacy.candidate.summary_version = Some(1);
+    store.upsert_session(&legacy).unwrap();
+    drop(store);
+
+    scan_once(vec![adapter], &fixtures.index);
+    let store = Store::open(&fixtures.index).unwrap();
+    let repaired = store.sessions(TimeMode::Latest).unwrap().remove(0);
+    assert_eq!(repaired.name, "Latest name");
+    assert_eq!(repaired.candidate.summary_version, Some(2));
+    assert_eq!(store.message_infos(&key).unwrap().len(), count);
 }

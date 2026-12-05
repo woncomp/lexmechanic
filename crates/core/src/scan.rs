@@ -196,8 +196,8 @@ fn scan_source(
             .lock()
             .map_err(|_| anyhow::anyhow!("Index writer failed"))?
             .session(&candidate.key.storage_key())?;
-        // Transcript unchanged since it was fully indexed: re-reading it (summarize
-        // and the body batches) cannot produce anything new, and for snapshot
+        // Transcript and summary extractor unchanged since it was fully indexed: re-reading
+        // the file (summarize and the body batches) cannot produce anything new, and for snapshot
         // transcripts that re-read is the expensive part of the scan. Only metadata
         // that does not come from the transcript file (e.g. the agent's own name for
         // the session) may have changed.
@@ -205,6 +205,7 @@ fn scan_source(
             known.candidate.modified_ns == candidate.modified_ns
                 && known.candidate.size == candidate.size
                 && known.candidate.file_identity == candidate.file_identity
+                && known.candidate.summary_version == candidate.summary_version
                 && known.indexed
                 && known.available
         }) {
@@ -264,6 +265,7 @@ fn scan_source(
                         && previous.candidate.file_identity == candidate.file_identity
                         && previous.indexed
                 }) {
+                    previous.candidate = session.candidate;
                     previous.name = session.name;
                     previous.workspace = session.workspace;
                     previous.available = true;

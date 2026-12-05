@@ -92,6 +92,10 @@ pub struct Candidate {
     pub file_identity: Option<u128>,
     #[serde(default)]
     pub read_mode: ReadMode,
+    /// Adapter-specific version of the metadata extracted by `summarize`. Changing it makes an
+    /// unchanged transcript produce a fresh summary without invalidating its message index.
+    #[serde(default)]
+    pub summary_version: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

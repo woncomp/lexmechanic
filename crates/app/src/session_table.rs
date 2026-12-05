@@ -428,6 +428,7 @@ mod tests {
                 modified_ns: 0,
                 file_identity: None,
                 read_mode: ReadMode::Snapshot,
+                summary_version: None,
             },
             name: "test".into(),
             workspace: None,

@@ -115,6 +115,7 @@ pub(super) fn candidate(
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_nanos()),
         read_mode,
+        summary_version: None,
     })
 }
 
@@ -133,12 +134,14 @@ pub trait AgentAdapter: Send + Sync + 'static {
     fn source(&self) -> &Source;
     fn probe(&self, previous: &Candidate, cancel: &Cancellation) -> Result<Candidate> {
         cancel.check()?;
-        candidate(
+        let mut probed = candidate(
             self.source(),
             previous.key.native.clone(),
             &previous.events_path,
             previous.read_mode,
-        )
+        )?;
+        probed.summary_version = previous.summary_version;
+        Ok(probed)
     }
     fn discover(&self, cancel: &Cancellation) -> anyhow::Result<Discovery>;
     fn summarize(&self, candidate: &Candidate, cancel: &Cancellation) -> anyhow::Result<Session>;

@@ -75,6 +75,8 @@ fn text_blocks(record: &Value) -> Option<(Role, String, Vec<Value>)> {
 }
 
 impl Format for ClaudeTranscript {
+    const SUPPORTS_TITLES: bool = true;
+
     fn message(record: &Value, offset: u64, end: u64) -> Option<Message> {
         let (role, raw, attachments) = text_blocks(record)?;
         let content = visible_content(&raw);
@@ -119,7 +121,8 @@ impl Format for ClaudeTranscript {
     fn title(record: &Value, title: &mut Option<String>) {
         if record.get("type").and_then(Value::as_str) == Some("ai-title")
             && let Some(found) = record
-                .get("title")
+                .get("aiTitle")
+                .or_else(|| record.get("title"))
                 .and_then(Value::as_str)
                 .filter(|found| !found.trim().is_empty())
         {
@@ -219,7 +222,11 @@ impl AgentAdapter for Claude {
                 }
                 let native = stem.to_lowercase();
                 let found = match candidate(&self.source, native.clone(), &path, ReadMode::Append) {
-                    Ok(found) => found,
+                    Ok(mut found) => {
+                        // Version 2 reads aiTitle and finds titles between conversation turns.
+                        found.summary_version = Some(2);
+                        found
+                    }
                     Err(error) => {
                         diagnostics.push(Diagnostic {
                             path,
@@ -379,10 +386,11 @@ mod tests {
     fn ai_title_records_carry_the_latest_title() {
         let mut title = None;
         for line in [
-            r#"{"type":"ai-title","title":"First thought"}"#,
+            r#"{"type":"ai-title","aiTitle":"First thought"}"#,
             r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"ai-title","title":""}"#,
-            r#"{"type":"ai-title","title":"Better name"}"#,
+            r#"{"type":"ai-title","title":"Legacy field"}"#,
+            r#"{"type":"ai-title","aiTitle":""}"#,
+            r#"{"type":"ai-title","aiTitle":"Better name"}"#,
             r#"{"type":"summary","title":"Not an ai-title"}"#,
         ] {
             let record: Value = serde_json::from_str(line).unwrap();

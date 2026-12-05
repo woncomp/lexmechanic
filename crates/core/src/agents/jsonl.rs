@@ -38,6 +38,9 @@ pub(super) struct Segment {
 }
 
 pub(super) trait Format {
+    /// Whether this format can carry transcript titles. Other formats can stop the tail scan as
+    /// soon as they find the latest timestamp.
+    const SUPPORTS_TITLES: bool = false;
     /// The visible message carried by one record, if any.
     fn message(record: &Value, offset: u64, end: u64) -> Option<Message>;
     /// The unfiltered text behind a visible message, for the Raw view.
@@ -237,7 +240,12 @@ pub(super) fn summarize<F: Format>(
     if snapshot {
         summary.latest = latest;
     } else {
-        let (time, title) = tail_time::<F>(&candidate.events_path, candidate.size, cancel)?;
+        let (time, title) = tail_time::<F>(
+            &candidate.events_path,
+            candidate.size,
+            host_name.is_none() && F::SUPPORTS_TITLES,
+            cancel,
+        )?;
         summary.latest = match time {
             // No message near the end: fall back to the creation time rather than stay unknown.
             MessageTime::Pending => MessageTime::Missing,
@@ -378,6 +386,7 @@ pub(super) fn original_message<F: Format>(
 fn tail_time<F: Format>(
     path: &Path,
     limit: u64,
+    read_title: bool,
     cancel: &Cancellation,
 ) -> Result<(MessageTime, Option<String>)> {
     let mut file = File::open(path)?;
@@ -388,14 +397,17 @@ fn tail_time<F: Format>(
     let mut position = limit;
     let mut remainder = Vec::new();
     let mut bytes = 0;
+    let mut latest = None;
     let mut title: Option<String> = None;
     let last = |line: &[u8], title: &mut Option<String>| match parse_line::<F>(line) {
         Line::Record(record) => {
-            // The scan runs backwards, so the first title found is the latest one.
-            let mut found = None;
-            F::title(&record, &mut found);
-            if found.is_some() && title.is_none() {
-                *title = found;
+            if read_title {
+                // The scan runs backwards, so the first title found is the latest one.
+                let mut found = None;
+                F::title(&record, &mut found);
+                if found.is_some() && title.is_none() {
+                    *title = found;
+                }
             }
             F::message(&record, 0, 0).filter(|message| message.time.value().is_some())
         }
@@ -412,20 +424,33 @@ fn tail_time<F: Format>(
         block.extend_from_slice(&remainder);
         let mut end = block.len();
         for start in (0..block.len()).rev().filter(|&i| block[i] == b'\n') {
-            if let Some(message) = last(&block[start + 1..end], &mut title) {
-                return Ok((message.time, title));
+            let found = last(&block[start + 1..end], &mut title);
+            if latest.is_none() {
+                latest = found;
+            }
+            // Titles can be written between turns, so finding the latest timestamp is not enough
+            // when a title is still needed. Keep scanning backwards until both are known.
+            if let Some(message) = &latest
+                && (!read_title || title.is_some())
+            {
+                return Ok((message.time.clone(), title));
             }
             end = start;
         }
         remainder = block[..end].to_vec();
     }
     if position == 0 {
+        let found = last(&remainder, &mut title);
+        if latest.is_none() {
+            latest = found;
+        }
         return Ok((
-            last(&remainder, &mut title)
-                .map(|message| message.time)
-                .unwrap_or(MessageTime::Missing),
+            latest.map_or(MessageTime::Missing, |message| message.time),
             title,
         ));
     }
-    Ok((MessageTime::Pending, title))
+    Ok((
+        latest.map_or(MessageTime::Pending, |message| message.time),
+        title,
+    ))
 }
