@@ -52,7 +52,7 @@ impl Fixture {
         };
         fixture.write_metadata(
             "Claude driver session name bug",
-            &["D:\\Workspace\\agent-chat-reader"],
+            &["D:\\Workspace\\sample-project"],
         );
         fixture
     }
@@ -120,7 +120,7 @@ fn desktop_metadata_supplies_identity_title_workspace_and_transcript_messages() 
     assert_eq!(session.name, "Claude driver session name bug");
     assert_eq!(
         session.workspace.as_deref(),
-        Some("D:\\Workspace\\agent-chat-reader")
+        Some("D:\\Workspace\\sample-project")
     );
     assert_eq!(
         session.created.value().unwrap().to_rfc3339(),

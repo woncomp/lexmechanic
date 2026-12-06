@@ -69,7 +69,7 @@ VS Code appended deltas can rewrite existing replies, so when new content is exp
 
 ### Data and Privacy
 
-The index, configuration, and diagnostic logs are stored in `%LOCALAPPDATA%\Lexmechanic\data` (resolved through the standard Windows application directory API). On first launch, if that directory does not exist, data is automatically migrated from the old `%LOCALAPPDATA%\AgentChatReader\data` location. Set `LEXMECHANIC_DATA_DIR` to use a separate app data directory, for example, for synthetic-data testing.
+The index, configuration, and diagnostic logs are stored in `%LOCALAPPDATA%\Lexmechanic\data` (resolved through the standard Windows application directory API). Set `LEXMECHANIC_DATA_DIR` to use a separate app data directory, for example, for synthetic-data testing.
 
 The SQLite index contains conversation content and **is not encrypted**. Protect this directory according to the sensitivity of the original session data. The app does not upload sessions, and routine diagnostics do not log message content. Clearing the local index does not modify Agent caches; a notification is shown if an original source is missing, damaged, or unreadable.
 
