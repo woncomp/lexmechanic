@@ -1,6 +1,6 @@
 use super::Workbench;
 use gpui_kit::{accesskit, component::ActiveTheme, prelude::FluentBuilder, *};
-use lexmechanic_core::model::Role;
+use lexmechanic_core::model::{MessageModel, Role};
 use std::{collections::HashSet, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -18,6 +18,20 @@ pub(super) fn role_accent(role: Role) -> Rgba {
     match role {
         Role::User => rgb(0xff9800),
         Role::Assistant => rgb(0x00bcd4),
+    }
+}
+
+/// The speaker shown in reader headers and rail previews: assistants carry the model
+/// that produced the message, or `unknown-model` when none was recorded.
+pub(super) fn speaker_label(role: Role, model: Option<&MessageModel>) -> String {
+    match role {
+        Role::Assistant => format!(
+            "Assistant · {}",
+            model
+                .map(MessageModel::label)
+                .unwrap_or_else(|| "unknown-model".to_owned())
+        ),
+        Role::User => role.label().to_owned(),
     }
 }
 
@@ -169,9 +183,10 @@ impl Workbench {
                             document.rail.has_focus && document.rail.focus == Some(message_id);
                         let show_preview = document.rail.preview_for(message_id);
                         let text = preview_text(&message.info.preview, &message.attachment_names);
+                        let author = speaker_label(role, message.info.model.as_ref());
                         let label = format!(
                             "{}, message {}{}{}",
-                            role.label(),
+                            author,
                             index + 1,
                             if current { ", current" } else { "" },
                             if hit { ", search result" } else { "" }

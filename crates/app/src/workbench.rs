@@ -2189,11 +2189,7 @@ impl Workbench {
         let collapsed = document.collapsed.contains(&native_id);
         let role = message.info.role;
         // Assistant headers carry the model that produced the message; prompts stay prompts.
-        let speaker = match &message.info.model {
-            Some(model) if role == Role::Assistant => model.label(),
-            _ if role == Role::Assistant => "Unknown Model".to_owned(),
-            _ => role.label().to_owned(),
-        };
+        let speaker = message_rail::speaker_label(role, message.info.model.as_ref());
         let label = format!(
             "#{}  {}     {}",
             message_index + 1,
