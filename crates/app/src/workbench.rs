@@ -2221,20 +2221,23 @@ impl Workbench {
                 .font_family("Segoe UI")
                 .justify_center()
                 .items_center()
-                .gap_4()
-                .child(div().text_2xl().child("Your conversations, within reach."))
+                .text_center()
+                .gap_8()
                 .child(
                     div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Click to preview · Double-click or Enter to keep a tab"),
+                        .w_full()
+                        .max_w(px(620.))
+                        .px_4()
+                        .italic()
+                        .text_xl()
+                        .child(
+                            "\"Let nothing dissuade your Quest for Knowledge. Let none slow your pursuit and acquisition of holy technology. Let no one stand between you and the procurement of that which is rightfully the Machine God's due.\"",
+                        ),
                 )
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "Local only · Read-only · Copilot CLI / App / Codex / VS Code / VS Code Agents",
-                        ),
+                        .text_base()
+                        .child("–Thusdorius Knoch, Invictus Acquisitor"),
                 )
                 .into_any_element();
         };
