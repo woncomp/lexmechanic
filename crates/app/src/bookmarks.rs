@@ -207,6 +207,9 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let session = self.sessions.get(key).cloned();
+        let agent = session
+            .as_ref()
+            .map(|session| session.candidate.key.agent.clone());
         let name = session
             .as_ref()
             .map(|session| session.name.clone())
@@ -257,6 +260,22 @@ impl Workbench {
                             cx.stop_propagation();
                             this.toggle_bookmark_group(&toggle_key, cx);
                         })),
+                ),
+            )
+            .child(
+                // The agent icon follows the toggle; an empty slot keeps the titles aligned
+                // when the agent has no bundled icon.
+                div().w(px(22.)).flex_shrink_0().when_some(
+                    agent
+                        .as_deref()
+                        .and_then(|agent| crate::assets::agent_icon(agent, cx.theme().is_dark())),
+                    |slot, path| {
+                        slot.child(
+                            img(crate::assets::icon_source(path, 16.))
+                                .size(px(16.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    },
                 ),
             )
             .child(
