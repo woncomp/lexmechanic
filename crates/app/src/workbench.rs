@@ -2441,6 +2441,10 @@ impl Workbench {
                 .text_center()
                 .gap_8()
                 .child(
+                    img(crate::assets::icon_source("app/mech-copilot-icon.svg", 160.))
+                        .size(px(160.)),
+                )
+                .child(
                     div()
                         .w_full()
                         .max_w(px(620.))

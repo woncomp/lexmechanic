@@ -73,6 +73,9 @@ impl AssetSource for Assets {
             "app/bookmark-filled.svg" => {
                 Some(include_bytes!("../../../assets/app/bookmark-filled.svg"))
             }
+            "app/mech-copilot-icon.svg" => {
+                Some(include_bytes!("../../../assets/app/mech-copilot-icon.svg"))
+            }
             "agents/copilot-cli-light.svg" => Some(include_bytes!(
                 "../../../assets/agents/copilot-cli-light.svg"
             )),
@@ -121,6 +124,7 @@ impl AssetSource for Assets {
         paths.extend(
             [
                 "app/bookmark-filled.svg",
+                "app/mech-copilot-icon.svg",
                 "agents/copilot-cli-light.svg",
                 "agents/copilot-cli-dark.svg",
                 "agents/copilot-app.png",
