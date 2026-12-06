@@ -1,4 +1,3 @@
-use crate::tabs::Tab;
 use anyhow::{Context, Result};
 use lexmechanic_core::model::{Role, TimeMode};
 use serde::{Deserialize, Serialize};
@@ -8,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub sources: Vec<PathBuf>,
@@ -21,15 +20,42 @@ pub struct Settings {
     pub mode: TimeMode,
     pub dark: Option<bool>,
     pub font_size: Option<f32>,
-    pub tabs: Vec<Tab>,
-    pub active: Option<String>,
     pub positions: HashMap<String, ReadingPosition>,
     pub column_widths: Vec<f32>,
     pub sidebar_width: Option<f32>,
     pub bookmarks: Vec<Bookmark>,
+    /// Recently viewed sessions, newest first, with the last message activated in each.
+    pub recents: Vec<RecentSession>,
+    /// How many recently viewed sessions are kept; adjustable on the Settings tab.
+    pub recent_limit: usize,
     /// Debug switch: also list sessions that are hidden by default because they have no
     /// assistant messages (see `Session::excluded_by_default`).
     pub show_excluded_sessions: bool,
+}
+
+/// How many recently viewed sessions are kept unless the user changes it.
+const DEFAULT_RECENT_LIMIT: usize = 30;
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            vscode_sources: None,
+            codex_sources: None,
+            claude_sources: None,
+            claude_desktop_sources: None,
+            mode: TimeMode::Latest,
+            dark: None,
+            font_size: None,
+            positions: HashMap::new(),
+            column_widths: Vec::new(),
+            sidebar_width: None,
+            bookmarks: Vec::new(),
+            recents: Vec::new(),
+            recent_limit: DEFAULT_RECENT_LIMIT,
+            show_excluded_sessions: false,
+        }
+    }
 }
 
 /// A user bookmark on a single message, identified by its session and native message id so it
@@ -64,6 +90,33 @@ pub struct ReadingPosition {
     pub block: usize,
     pub offset: f32,
     pub collapsed: Vec<String>,
+}
+
+/// A recently viewed session, identified by its storage key like bookmarks and reading
+/// positions, together with the last message that was activated in it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentSession {
+    pub key: String,
+    /// When the session was last activated, as unix seconds in UTC.
+    pub viewed_at: i64,
+    /// Native id of the last activated message, kept with its role and short preview so the
+    /// history can show what the reading stopped at and jump back to it.
+    pub message_id: String,
+    pub role: Role,
+    pub preview: String,
+}
+
+impl Default for RecentSession {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            viewed_at: 0,
+            message_id: String::new(),
+            role: Role::User,
+            preview: String::new(),
+        }
+    }
 }
 
 pub fn load(path: &Path) -> Result<Settings> {
@@ -116,5 +169,44 @@ mod tests {
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.claude_sources, Some(Vec::new()));
         assert_eq!(loaded.claude_desktop_sources, Some(Vec::new()));
+    }
+
+    #[test]
+    fn recents_survive_a_save_and_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let settings = Settings {
+            recents: vec![
+                RecentSession {
+                    key: "claude:native:abc".into(),
+                    viewed_at: 1_700_000_000,
+                    message_id: "msg-9".into(),
+                    role: Role::Assistant,
+                    preview: "The index rebuild finished in 2.4s".into(),
+                },
+                RecentSession {
+                    key: "codex:native:def".into(),
+                    viewed_at: 1_699_999_999,
+                    message_id: "msg-4".into(),
+                    role: Role::User,
+                    preview: "Why does the scan skip empty sessions?".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        save(&path, &settings).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.recents, settings.recents);
+        assert_eq!(loaded.recent_limit, 30);
+    }
+
+    #[test]
+    fn a_settings_file_without_a_recent_limit_defaults_to_thirty() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        fs::write(&path, br#"{"sources":[]}"#).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.recent_limit, 30);
+        assert!(loaded.recents.is_empty());
     }
 }

@@ -1,6 +1,6 @@
 use crate::{
     document::{CachedChunk, Document, DocumentRow, SESSION_CARD_HEIGHT, TRAILING_SPACER_HEIGHT},
-    persistence::{Bookmark, ReadingPosition, Settings},
+    persistence::{Bookmark, ReadingPosition, RecentSession, Settings},
     runtime::SEARCH_HIT_LIMIT,
     runtime::{Event, Runtime},
     session_table::{DATE_COLUMN, SORT_SELECTOR_HEADER_WIDTH, SessionTable, migrate_widths},
@@ -12,7 +12,7 @@ use gpui_kit::{
     component::{
         ElementExt,
         button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState},
+        input::{Input, InputEvent, InputState, NumberInput},
         kbd::Kbd,
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
         resizable::{ResizableState, h_resizable, resizable_panel},
@@ -33,6 +33,7 @@ use lexmechanic_core::{
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    ops::RangeInclusive,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -84,6 +85,15 @@ const BOOKMARKS_HOTKEY: &str = "ctrl-shift-b";
 const SEARCH_HOTKEY: &str = "ctrl-shift-f";
 /// How long the launch hotkey reminders stay on screen.
 const HINT_DURATION: Duration = Duration::from_secs(6);
+/// How long a history write waits after the last actual change to the recently viewed list.
+const RECENT_SAVE_DEBOUNCE: Duration = Duration::from_secs(10);
+/// Clamping range for the configurable history size on the Settings tab.
+const RECENT_LIMIT_RANGE: RangeInclusive<usize> = 1..=500;
+/// Height of one session-title row in the recently viewed list, matching search session
+/// headers.
+const RECENT_ROW_HEIGHT: Pixels = px(32.);
+/// Height of the last-activated-message row under a recent session, matching search hits.
+const RECENT_MESSAGE_HEIGHT: Pixels = px(76.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SidebarRegion {
@@ -128,6 +138,77 @@ mod sidebar_region_tests {
     #[test]
     fn sidebar_region_tab_indices() {
         assert_eq!(SidebarRegion::ALL.map(|region| region.tab_index()), [0, 1, 2]);
+    }
+}
+
+#[cfg(test)]
+mod recent_tests {
+    use super::{RecentSession, Role, promote_recent};
+
+    fn entry(key: &str, message_id: &str, preview: &str) -> RecentSession {
+        RecentSession {
+            key: key.into(),
+            viewed_at: 0,
+            message_id: message_id.into(),
+            role: Role::User,
+            preview: preview.into(),
+        }
+    }
+
+    #[test]
+    fn a_new_session_is_recorded_at_the_front_with_its_message() {
+        let mut recents = vec![entry("b", "m2", "older")];
+        assert!(promote_recent(&mut recents, "a", Some(("m1", Role::Assistant, "newest")), 30, 5));
+        assert_eq!(recents.len(), 2);
+        assert_eq!(recents[0].key, "a");
+        assert_eq!(recents[0].message_id, "m1");
+        assert_eq!(recents[0].role, Role::Assistant);
+        assert_eq!(recents[0].preview, "newest");
+        assert_eq!(recents[0].viewed_at, 5);
+        assert_eq!(recents[1].key, "b");
+    }
+
+    #[test]
+    fn re_activating_the_newest_session_with_the_same_message_changes_nothing() {
+        let mut recents = vec![entry("a", "m1", "kept")];
+        assert!(!promote_recent(&mut recents, "a", Some(("m1", Role::User, "kept")), 30, 9));
+        assert_eq!(recents[0].viewed_at, 0, "the no-op must not bump the timestamp");
+        assert!(!promote_recent(&mut recents, "a", None, 30, 9));
+        assert_eq!(recents.len(), 1);
+    }
+
+    #[test]
+    fn a_changed_message_updates_the_entry_in_place_and_bumps_the_timestamp() {
+        let mut recents = vec![entry("a", "m1", "old")];
+        assert!(promote_recent(&mut recents, "a", Some(("m2", Role::Assistant, "new")), 30, 7));
+        assert_eq!(recents.len(), 1);
+        assert_eq!(recents[0].message_id, "m2");
+        assert_eq!(recents[0].role, Role::Assistant);
+        assert_eq!(recents[0].preview, "new");
+        assert_eq!(recents[0].viewed_at, 7);
+    }
+
+    #[test]
+    fn an_older_session_is_promoted_and_keeps_its_last_message() {
+        let mut recents = vec![entry("b", "m2", "newer"), entry("a", "m1", "older")];
+        // Re-opening "a" without a message keeps its recorded one but moves it to the front.
+        assert!(promote_recent(&mut recents, "a", None, 30, 3));
+        assert_eq!(recents.len(), 2);
+        assert_eq!(recents[0].key, "a");
+        assert_eq!(recents[0].message_id, "m1");
+        assert_eq!(recents[0].viewed_at, 3);
+        assert_eq!(recents[1].key, "b");
+    }
+
+    #[test]
+    fn the_list_is_trimmed_to_the_limit() {
+        let mut recents = (0..5)
+            .map(|index| entry(&format!("s{index}"), "m", "p"))
+            .collect::<Vec<_>>();
+        assert!(promote_recent(&mut recents, "s5", Some(("m", Role::User, "p")), 4, 1));
+        assert_eq!(recents.len(), 4);
+        assert_eq!(recents[0].key, "s5");
+        assert_eq!(recents.last().unwrap().key, "s2");
     }
 }
 
@@ -241,6 +322,22 @@ pub struct Workbench {
     collapsed_bookmark_groups: HashSet<String>,
     bookmark_jump_pending: Option<(String, String)>,
     bookmark_scroll: ScrollHandle,
+    recents_scroll: ScrollHandle,
+    /// Recently viewed sessions being built up. Kept apart from `settings.recents`, which
+    /// holds the last written snapshot, so unrelated saves never leak history changes to
+    /// disk ahead of the debounced history write.
+    recents: Vec<RecentSession>,
+    /// The snapshot of the history the search region shows. Refreshed each time the list is
+    /// about to appear, so it stays stable while visible — browsing keeps recording into
+    /// `recents` without reshuffling what is on screen right now.
+    display_recents: Vec<RecentSession>,
+    /// When the next history write is due; armed only when the history actually changed.
+    recents_save_due: Option<Instant>,
+    /// Numeric control for the history size on the Settings tab.
+    recent_limit_input: Entity<InputState>,
+    /// Loaded history size waiting to be shown in `recent_limit_input`; consumed in render,
+    /// the only place that has the window handle `set_value` needs.
+    recent_limit_seed: Option<usize>,
     find_visible: bool,
     diagnostics: Vec<String>,
     status: String,
@@ -274,6 +371,13 @@ impl Workbench {
             .new(|cx| InputState::new(window, cx).placeholder("Filter workspace or session name"));
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Find in conversation  ·  Enter / F3")
+        });
+        let recent_limit_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("30")
+                .step(1.)
+                .min(1.)
+                .max(500.)
         });
         let rail_focus = cx.focus_handle().tab_stop(true);
         let owner = cx.weak_entity();
@@ -325,18 +429,7 @@ impl Workbench {
         }));
         subscriptions.push(cx.on_release(|this, _| {
             this.save_position();
-            this.settings.tabs = this
-                .tabs
-                .items
-                .iter()
-                .filter(|tab| tab.permanent)
-                .cloned()
-                .collect();
-            this.settings.active = this
-                .tabs
-                .active
-                .clone()
-                .filter(|key| this.settings.tabs.iter().any(|tab| &tab.key == key));
+            this.settings.recents = this.recents.clone();
             this.doc_cancel.cancel();
             this.query_cancel.cancel();
             if let Err(error) = this.runtime.shutdown(this.settings.clone()) {
@@ -351,10 +444,20 @@ impl Workbench {
                 if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
                     this.query_local = false;
                     this.queue_search(cx);
-                    // Clearing the box, by hand or with its clear button, ends the search at once.
+                    // Clearing the box, by hand or with its clear button, ends the search at
+                    // once and brings the recents list back: snapshot the history so the
+                    // list reappears settled, with everything viewed since it was last seen.
                     if input.read(cx).value().is_empty() {
                         this.search_mode = false;
+                        this.display_recents = this.recents.clone();
                     }
+                }
+            }),
+        );
+        subscriptions.push(
+            cx.subscribe_in(&recent_limit_input, window, |this, input, event, window, cx| {
+                if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    this.apply_recent_limit(input, window, cx);
                 }
             }),
         );
@@ -456,6 +559,7 @@ impl Workbench {
             search_input,
             filter_input,
             find_input,
+            recent_limit_input,
             focus,
             doc_focus: cx.focus_handle(),
             rail_focus,
@@ -485,6 +589,11 @@ impl Workbench {
             collapsed_bookmark_groups: HashSet::new(),
             bookmark_jump_pending: None,
             bookmark_scroll: ScrollHandle::new(),
+            recents_scroll: ScrollHandle::new(),
+            recents: Vec::new(),
+            display_recents: Vec::new(),
+            recents_save_due: None,
+            recent_limit_seed: None,
             find_visible: false,
             diagnostics: Vec::new(),
             status:
@@ -565,13 +674,6 @@ impl Workbench {
                     } else {
                         Theme::sync_system_appearance(None, cx);
                     }
-                    self.restore_pending = settings
-                        .active
-                        .clone()
-                        .filter(|key| settings.tabs.iter().any(|tab| &tab.key == key));
-                    for tab in &settings.tabs {
-                        self.tabs.open(tab.key.clone(), tab.title.clone(), true);
-                    }
                     self.table.update(cx, |table, cx| {
                         table.delegate_mut().mode = settings.mode;
                         table.delegate_mut().widths = settings.column_widths.clone();
@@ -579,6 +681,21 @@ impl Workbench {
                         table.refresh(cx);
                     });
                     self.settings = settings;
+                    self.recents = self.settings.recents.clone();
+                    // Seed the display snapshot with the launch read; it is refreshed again
+                    // whenever the list is about to be shown.
+                    self.display_recents = self.settings.recents.clone();
+                    // Show the loaded history size in the Settings control once a window
+                    // handle is available for `set_value`.
+                    let shown = self
+                        .recent_limit_input
+                        .read(cx)
+                        .value()
+                        .parse::<usize>()
+                        .ok();
+                    if shown != Some(self.settings.recent_limit) {
+                        self.recent_limit_seed = Some(self.settings.recent_limit);
+                    }
                     self.rebuild_bookmark_rows();
                     changed.extend(sessions.into_iter().map(Arc::new));
                 }
@@ -620,6 +737,32 @@ impl Workbench {
                     if migrated {
                         self.rebuild_bookmark_rows();
                     }
+                    let mut recent_migrated = false;
+                    for recent in &mut self.recents {
+                        if recent.key == old {
+                            recent.key = new.clone();
+                            recent_migrated = true;
+                        }
+                    }
+                    // A migrated entry can collide with one already pointing at the new key;
+                    // keep the first (most recent) of each.
+                    let recent_count = self.recents.len();
+                    let mut seen = HashSet::new();
+                    self.recents
+                        .retain(|recent| seen.insert(recent.key.clone()));
+                    if recent_migrated || self.recents.len() != recent_count {
+                        self.recents_save_due = Some(Instant::now() + RECENT_SAVE_DEBOUNCE);
+                    }
+                    // Keep the display snapshot pointing at the renamed session too, so its
+                    // visible row does not vanish while the list is on screen.
+                    for recent in &mut self.display_recents {
+                        if recent.key == old {
+                            recent.key = new.clone();
+                        }
+                    }
+                    let mut seen = HashSet::new();
+                    self.display_recents
+                        .retain(|recent| seen.insert(recent.key.clone()));
                     if self.tabs.active.as_deref() == Some(&old) {
                         self.doc_cancel.cancel();
                         self.generation += 1;
@@ -945,21 +1088,34 @@ impl Workbench {
             self.hint_due = None;
             notify = true;
         }
+        // The message at the reading line is the session's last activated message; keep the
+        // history entry in step with it. Re-recording the same message while the session is
+        // already newest changes nothing and arms no write.
+        let activation = self.document.as_ref().and_then(|document| {
+            document.messages.get(document.current).map(|message| {
+                (
+                    document.key.clone(),
+                    message.native_id.clone(),
+                    message.info.role,
+                    message.info.preview.clone(),
+                )
+            })
+        });
+        if let Some((key, message_id, role, preview)) = activation
+            && self.record_recent(&key, Some((&message_id, role, &preview)))
+        {
+            self.recents_save_due = Some(Instant::now() + RECENT_SAVE_DEBOUNCE);
+        }
         if self.save_due.is_some_and(|due| Instant::now() >= due) {
             self.save_due = None;
             self.save_position();
-            self.settings.tabs = self
-                .tabs
-                .items
-                .iter()
-                .filter(|tab| tab.permanent)
-                .cloned()
-                .collect();
-            self.settings.active = self
-                .tabs
-                .active
-                .clone()
-                .filter(|key| self.settings.tabs.iter().any(|tab| &tab.key == key));
+            self.report(self.runtime.save(self.settings.clone()));
+        }
+        // The history write runs on its own, longer debounce; until it fires, unrelated
+        // saves see the last written snapshot in `settings.recents`.
+        if self.recents_save_due.is_some_and(|due| Instant::now() >= due) {
+            self.recents_save_due = None;
+            self.settings.recents = self.recents.clone();
             self.report(self.runtime.save(self.settings.clone()));
         }
         if notify {
@@ -1003,6 +1159,9 @@ impl Workbench {
     fn start_open(&mut self, session: Arc<Session>, permanent: bool, cx: &mut Context<Self>) {
         let key = session.candidate.key.storage_key();
         self.tabs.open(key.clone(), session.name.clone(), permanent);
+        if self.record_recent(&key, None) {
+            self.recents_save_due = Some(Instant::now() + RECENT_SAVE_DEBOUNCE);
+        }
         self.report(
             self.runtime.retain_documents(
                 self.tabs
@@ -1015,6 +1174,54 @@ impl Workbench {
         );
         self.save_due = Some(Instant::now() + Duration::from_secs(1));
         self.load_document(session, cx);
+    }
+
+    /// Records the session as recently viewed, promoting it to the front of the history.
+    /// `message` is the last activated message when one is known. Returns whether the
+    /// history actually changed, so a no-op activation arms no disk write.
+    fn record_recent(&mut self, key: &str, message: Option<(&str, Role, &str)>) -> bool {
+        promote_recent(
+            &mut self.recents,
+            key,
+            message,
+            self.settings.recent_limit,
+            chrono::Utc::now().timestamp(),
+        )
+    }
+
+    /// Applies the Settings-tab history size: clamps it to `RECENT_LIMIT_RANGE`, trims the
+    /// kept history and persists through the regular settings save. Invalid or unchanged
+    /// input leaves everything alone; an invalid value restores the current size.
+    fn apply_recent_limit(
+        &mut self,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = input.read(cx).value().to_string();
+        let limit = value
+            .trim()
+            .parse::<usize>()
+            .map(|parsed| parsed.clamp(*RECENT_LIMIT_RANGE.start(), *RECENT_LIMIT_RANGE.end()));
+        let Ok(limit) = limit else {
+            let current = self.settings.recent_limit;
+            input.update(cx, |state, cx| {
+                state.set_value(current.to_string(), window, cx);
+            });
+            return;
+        };
+        if limit == self.settings.recent_limit {
+            return;
+        }
+        self.settings.recent_limit = limit;
+        self.recents.truncate(limit);
+        // The trim must survive even though the history write is still debounced, and the
+        // visible list follows the size the user just picked.
+        self.display_recents.truncate(limit);
+        self.settings.recents = self.recents.clone();
+        self.recents_save_due = None;
+        self.save_due = Some(Instant::now());
+        cx.notify();
     }
 
     fn load_document(&mut self, session: Arc<Session>, cx: &mut Context<Self>) {
@@ -1159,6 +1366,10 @@ impl Workbench {
         self.reset_search_rows();
         self.hits_complete = self.query_text.is_empty();
         if self.query_text.is_empty() {
+            // Landing on the empty-query state shows the recents list, however the box got
+            // cleared: re-snapshot the history so the list reappears settled, with
+            // everything viewed while the results were up.
+            self.display_recents = self.recents.clone();
             self.search_state.clear();
             return;
         }
@@ -1228,6 +1439,12 @@ impl Workbench {
         // Using the region controls (tabs or hotkeys) retires the launch reminders at once.
         self.hint_due = None;
         self.sidebar_region = region;
+        if region == SidebarRegion::Search {
+            // The recents list is about to be shown: snapshot the history now so the list
+            // stays put while it is visible, yet reflects the latest browsing each time it
+            // reappears.
+            self.display_recents = self.recents.clone();
+        }
         // Focus after the destination has been mounted, including on its first appearance.
         cx.on_next_frame(window, move |this, window, cx| match region {
             SidebarRegion::Sessions => {
@@ -2444,18 +2661,198 @@ impl Workbench {
                             .vertical_scrollbar(&self.search_scroll)
                     })
                     .when(!self.search_mode, |results| {
-                        results.child(
-                            div()
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Search titles and messages"),
-                        )
+                        results.child(self.render_recents(cx))
                     }),
             )
+            .into_any_element()
+    }
+
+    /// The empty-query view of the search region: the most recently viewed sessions as of
+    /// when the list was last shown, newest first, each shaped like a search result — a
+    /// session-title row over the last message the reading stopped at. One entry per
+    /// session, never more; the list stays put while visible and is re-snapshotted from the
+    /// history whenever it is about to be displayed again. Falls back to the plain hint
+    /// when nothing has been viewed yet.
+    fn render_recents(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // Entries whose session no longer exists are skipped rather than removed, so a slow
+        // scan cannot silently shrink the stored history.
+        let recents: Vec<(Arc<Session>, RecentSession)> = self
+            .display_recents
+            .iter()
+            .filter_map(|recent| {
+                self.sessions
+                    .get(&recent.key)
+                    .cloned()
+                    .map(|session| (session, recent.clone()))
+            })
+            .collect();
+        if recents.is_empty() {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Search titles and messages")
+                .into_any_element();
+        }
+        let mut column = v_flex().w_full().child(
+            div()
+                .px_2()
+                .pt_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Recently viewed"),
+        );
+        for (index, (session, recent)) in recents.into_iter().enumerate() {
+            column = column.child(self.render_recent_header(index, &session, &recent, cx));
+            if !recent.preview.is_empty() {
+                column = column.child(self.render_recent_message(index, &recent, cx));
+            }
+        }
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .child(
+                div()
+                    .id("recent-results")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .track_scroll(&self.recents_scroll)
+                    .overflow_y_scroll()
+                    .child(column)
+                    .vertical_scrollbar(&self.recents_scroll),
+            )
+            .into_any_element()
+    }
+
+    /// The session-title row of a recent entry: the agent's icon, the title and when the
+    /// session was last activated. A single click previews the session, a double click
+    /// keeps it open, like search session headers.
+    fn render_recent_header(
+        &self,
+        row: usize,
+        session: &Arc<Session>,
+        recent: &RecentSession,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = if session.name.is_empty() {
+            "Session".to_owned()
+        } else {
+            session.name.clone()
+        };
+        let agent = session.candidate.key.agent.clone();
+        let session = Arc::clone(session);
+        h_flex()
+            .id(("recent-session", row))
+            .w_full()
+            .h(RECENT_ROW_HEIGHT)
+            .flex_shrink_0()
+            .overflow_hidden()
+            .pl_1()
+            .pr_3()
+            .py_1()
+            .gap_1()
+            .when(row > 0, |header| {
+                header.border_t_1().border_color(cx.theme().border)
+            })
+            .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().list_hover))
+            .child(
+                // The agent icon leads the row; an empty slot keeps the titles aligned when
+                // the agent has no bundled icon.
+                div().w(px(22.)).flex_shrink_0().when_some(
+                    crate::assets::agent_icon(&agent, cx.theme().is_dark()),
+                    |slot, path| {
+                        slot.child(
+                            img(crate::assets::icon_source(path, 16.))
+                                .size(px(16.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    },
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(viewed_label(recent.viewed_at)),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let permanent = event.click_count() >= 2;
+                this.focus_document = permanent;
+                this.open_session(session.clone(), permanent, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The message row under a recent session: the last message activated in it, shaped
+    /// like a search hit. Clicking it reopens the session and lands on that message.
+    fn render_recent_message(
+        &self,
+        row: usize,
+        recent: &RecentSession,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = recent.key.clone();
+        let message_id = recent.message_id.clone();
+        h_flex()
+            .id(("recent-message", row))
+            .w_full()
+            .h(RECENT_MESSAGE_HEIGHT)
+            .flex_shrink_0()
+            .overflow_hidden()
+            .pl_6()
+            .pr_3()
+            .py_1()
+            .gap_2()
+            .cursor_pointer()
+            .hover(|style| style.bg(cx.theme().list_hover))
+            .child(
+                div()
+                    .w(px(2.))
+                    .flex_shrink_0()
+                    .self_stretch()
+                    .rounded_sm()
+                    .bg(message_rail::role_accent(recent.role)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(recent.role.label().to_owned()),
+                    )
+                    .child(div().text_sm().line_clamp(2).child(recent.preview.clone())),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let permanent = event.click_count() >= 2;
+                let Some(session) = this.sessions.get(&key).cloned() else {
+                    return;
+                };
+                this.focus_document = permanent;
+                this.open_session(session, permanent, window, cx);
+                // Land on the recorded message once the document is open.
+                this.bookmark_jump_pending = Some((key.clone(), message_id.clone()));
+            }))
             .into_any_element()
     }
 
@@ -2586,6 +2983,21 @@ impl Workbench {
                             .small()
                             .label("Clear local index")
                             .on_click(cx.listener(|this, _, _, cx| this.clear_index(cx))),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .child("Recently viewed sessions to keep"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(96.))
+                                    .child(NumberInput::new(&self.recent_limit_input)),
+                            ),
                     )
                     .child(
                         Switch::new("show-excluded-sessions")
@@ -2978,6 +3390,57 @@ fn active_tab_index(tabs: &Tabs) -> Option<usize> {
         .position(|tab| tabs.active.as_ref() == Some(&tab.key))
 }
 
+/// Promotes `key` to the front of the recently viewed history, attaching `message` as its
+/// last activated message when known. The list is trimmed to `limit` entries. Returns
+/// whether the history actually changed: re-activating the newest session with the same
+/// message is a no-op, so the debounced history write is not even armed.
+fn promote_recent(
+    recents: &mut Vec<RecentSession>,
+    key: &str,
+    message: Option<(&str, Role, &str)>,
+    limit: usize,
+    viewed_at: i64,
+) -> bool {
+    let position = recents.iter().position(|recent| recent.key == key);
+    if let Some(0) = position {
+        let unchanged = match message {
+            Some((message_id, _, _)) => recents[0].message_id == message_id,
+            None => true,
+        };
+        if unchanged {
+            return false;
+        }
+    }
+    let mut entry = match position {
+        Some(index) => recents.remove(index),
+        None => RecentSession {
+            key: key.to_owned(),
+            ..Default::default()
+        },
+    };
+    entry.viewed_at = viewed_at;
+    if let Some((message_id, role, preview)) = message {
+        entry.message_id = message_id.to_owned();
+        entry.role = role;
+        entry.preview = preview.to_owned();
+    }
+    recents.insert(0, entry);
+    recents.truncate(limit.max(1));
+    true
+}
+
+/// When a recently viewed session was opened: the time of day for today, otherwise the date.
+fn viewed_label(viewed_at: i64) -> String {
+    let time = chrono::DateTime::from_timestamp(viewed_at, 0)
+        .unwrap_or_else(chrono::Utc::now)
+        .with_timezone(&chrono::Local);
+    if time.date_naive() == chrono::Local::now().date_naive() {
+        time.format("%H:%M").to_string()
+    } else {
+        time.format("%m-%d %H:%M").to_string()
+    }
+}
+
 /// Token counts in the reader's compact form: 999, 12.0k, 1.2M.
 fn compact_tokens(value: u64) -> String {
     if value >= 1_000_000 {
@@ -3045,6 +3508,13 @@ impl Render for Workbench {
         if self.focus_document {
             self.focus_document = false;
             self.doc_focus.focus(window, cx);
+        }
+        // Consume a pending history-size seed now that a window handle is available for
+        // `set_value`.
+        if let Some(limit) = self.recent_limit_seed.take() {
+            self.recent_limit_input.update(cx, |state, cx| {
+                state.set_value(limit.to_string(), window, cx);
+            });
         }
         // Reveal the active tab when it changes, as Zed does.
         if self.scrolled_tab != self.tabs.active {
