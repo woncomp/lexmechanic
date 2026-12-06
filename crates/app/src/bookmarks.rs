@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants},
+        input::Input,
         scroll::ScrollableElement,
         *,
     },
@@ -78,9 +79,42 @@ fn bookmark_rows(
 impl Workbench {
     pub(super) fn rebuild_bookmark_rows(&mut self) {
         let mode = self.settings.mode;
-        let sessions = &self.sessions;
-        let groups = group_bookmarks(&self.settings.bookmarks, |key| {
-            sessions.get(key).and_then(|session| session.time(mode))
+        let query = self.bookmark_filter.to_lowercase();
+        let cutoff = self
+            .bookmark_days
+            .map(|days| chrono::Utc::now() - chrono::Duration::days(days));
+        let agent_filter = self.bookmark_agent_filter.as_deref();
+        // The filters mirror the Sessions toolbar: they narrow whole sessions, so a
+        // session that passes keeps all of its bookmarks.
+        let bookmarks = self
+            .settings
+            .bookmarks
+            .iter()
+            .filter(|bookmark| match self.sessions.get(&bookmark.session) {
+                // Sessions absent from the index cannot be checked against any filter,
+                // so they stay visible only while the list is unfiltered.
+                None => query.is_empty() && cutoff.is_none() && agent_filter.is_none(),
+                Some(session) => {
+                    agent_filter.is_none_or(|agent| session.candidate.key.agent == agent)
+                        && cutoff.is_none_or(|cutoff| {
+                            session.time(mode).is_some_and(|time| time >= cutoff)
+                        })
+                        && (query.is_empty()
+                            || session
+                                .workspace
+                                .as_deref()
+                                .unwrap_or_default()
+                                .to_lowercase()
+                                .contains(&query)
+                            || session.name.to_lowercase().contains(&query))
+                }
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let groups = group_bookmarks(&bookmarks, |key| {
+            self.sessions
+                .get(key)
+                .and_then(|session| session.time(mode))
         });
         self.bookmark_rows = bookmark_rows(groups, &self.collapsed_bookmark_groups);
     }
@@ -146,43 +180,83 @@ impl Workbench {
     }
 
     pub(super) fn render_bookmarks(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.bookmark_rows.is_empty() {
-            return v_flex()
-                .size_full()
-                .min_h_0()
-                .child(
-                    div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Bookmark messages to see them here"),
-                )
-                .into_any_element();
-        }
+        let choices = Self::agent_choices(
+            self.settings
+                .bookmarks
+                .iter()
+                .filter_map(|bookmark| self.sessions.get(&bookmark.session))
+                .map(|session| session.candidate.key.agent.clone()),
+        );
+        let menu_owner = cx.weak_entity();
         let mut column = v_flex().w_full();
         for index in 0..self.bookmark_rows.len() {
             column = column.child(self.render_bookmark_row(index, cx));
         }
+        let content = if self.bookmark_rows.is_empty() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Bookmark messages to see them here")
+                .into_any_element()
+        } else {
+            div()
+                .id("bookmark-results")
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .track_scroll(&self.bookmark_scroll)
+                .overflow_y_scroll()
+                .child(column)
+                .vertical_scrollbar(&self.bookmark_scroll)
+                .into_any_element()
+        };
         v_flex()
             .size_full()
             .min_h_0()
             .child(
-                div()
-                    .id("bookmark-results")
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .track_scroll(&self.bookmark_scroll)
-                    .overflow_y_scroll()
-                    .child(column)
-                    .vertical_scrollbar(&self.bookmark_scroll),
+                h_flex()
+                    .p_2()
+                    .gap_1()
+                    .child(Self::render_date_filter_button(
+                        "bookmark-dates",
+                        self.bookmark_days,
+                        cx,
+                        |this, cx| {
+                            this.bookmark_days = if this.bookmark_days == Some(30) {
+                                None
+                            } else {
+                                Some(30)
+                            };
+                            this.rebuild_bookmark_rows();
+                            cx.notify();
+                        },
+                    ))
+                    .child(Self::render_agent_filter_button(
+                        "bookmark-agent",
+                        self.bookmark_agent_filter.as_deref(),
+                        choices,
+                        menu_owner,
+                        |this, choice, cx| {
+                            this.bookmark_agent_filter = choice;
+                            this.rebuild_bookmark_rows();
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.bookmark_filter_input)),
+                    ),
             )
+            .child(content)
             .into_any_element()
     }
 

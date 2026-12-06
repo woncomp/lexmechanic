@@ -322,6 +322,11 @@ pub struct Workbench {
     collapsed_bookmark_groups: HashSet<String>,
     bookmark_jump_pending: Option<(String, String)>,
     bookmark_scroll: ScrollHandle,
+    bookmark_filter_input: Entity<InputState>,
+    /// Session-name filter text for the bookmarks list.
+    bookmark_filter: String,
+    bookmark_agent_filter: Option<String>,
+    bookmark_days: Option<i64>,
     recents_scroll: ScrollHandle,
     /// Recently viewed sessions being built up. Kept apart from `settings.recents`, which
     /// holds the last written snapshot, so unrelated saves never leak history changes to
@@ -355,9 +360,8 @@ pub struct Workbench {
     restore_pending: Option<String>,
     jump_pending: Option<(i64, usize, usize)>,
     settings_path: PathBuf,
-    role_filter: Option<Role>,
-    workspace_scope: bool,
     date_filter: Option<i64>,
+    search_agent_filter: Option<String>,
     find_collapsed: Option<(String, HashSet<String>)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -368,6 +372,8 @@ impl Workbench {
             InputState::new(window, cx).placeholder("Search titles and messages")
         });
         let filter_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Filter workspace or session name"));
+        let bookmark_filter_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Filter workspace or session name"));
         let find_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Find in conversation  ·  Enter / F3")
@@ -493,6 +499,17 @@ impl Workbench {
             }),
         );
         subscriptions.push(cx.subscribe_in(
+            &bookmark_filter_input,
+            window,
+            |this, _, event, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.bookmark_filter = this.bookmark_filter_input.read(cx).value().to_string();
+                    this.rebuild_bookmark_rows();
+                    cx.notify();
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
             &table,
             window,
             |this, table, event, _, cx| match event {
@@ -589,6 +606,10 @@ impl Workbench {
             collapsed_bookmark_groups: HashSet::new(),
             bookmark_jump_pending: None,
             bookmark_scroll: ScrollHandle::new(),
+            bookmark_filter_input,
+            bookmark_filter: String::new(),
+            bookmark_agent_filter: None,
+            bookmark_days: None,
             recents_scroll: ScrollHandle::new(),
             recents: Vec::new(),
             display_recents: Vec::new(),
@@ -611,9 +632,8 @@ impl Workbench {
             restore_pending: None,
             jump_pending: None,
             settings_path,
-            role_filter: None,
-            workspace_scope: false,
             date_filter: None,
+            search_agent_filter: None,
             find_collapsed: None,
             _subscriptions: subscriptions,
         }
@@ -1388,15 +1408,6 @@ impl Workbench {
             }
             return;
         }
-        let workspace = if self.workspace_scope && !self.query_local {
-            self.tabs
-                .active
-                .as_ref()
-                .and_then(|key| self.sessions.get(key))
-                .and_then(|session| session.workspace.clone())
-        } else {
-            None
-        };
         let since = if self.query_local {
             None
         } else {
@@ -1406,17 +1417,18 @@ impl Workbench {
         let query = SearchQuery {
             text: self.query_text.clone(),
             mode: self.settings.mode,
-            workspace,
+            workspace: None,
             since,
-            role: if self.query_local {
-                None
-            } else {
-                self.role_filter
-            },
+            role: None,
             session: if self.query_local {
                 self.tabs.active.clone()
             } else {
                 None
+            },
+            agent: if self.query_local {
+                None
+            } else {
+                self.search_agent_filter.clone()
             },
             members: None,
         };
@@ -1430,9 +1442,14 @@ impl Workbench {
     }
 
     fn input_focused(&self, window: &Window, cx: &App) -> bool {
-        [&self.search_input, &self.filter_input, &self.find_input]
-            .into_iter()
-            .any(|input| Focusable::focus_handle(input.read(cx), cx).contains_focused(window, cx))
+        [
+            &self.search_input,
+            &self.filter_input,
+            &self.bookmark_filter_input,
+            &self.find_input,
+        ]
+        .into_iter()
+        .any(|input| Focusable::focus_handle(input.read(cx), cx).contains_focused(window, cx))
     }
 
     fn show_region(&mut self, region: SidebarRegion, window: &mut Window, cx: &mut Context<Self>) {
@@ -1455,10 +1472,11 @@ impl Workbench {
                     .update(cx, |input, cx| input.focus(window, cx));
             }
             SidebarRegion::Bookmarks => {
-                // The bookmarks list has no focusable root of its own. Without a
-                // target the previously focused table or search input dangles
-                // once it unmounts, and every key binding loses its key context.
-                this.doc_focus.focus(window, cx);
+                // The filter input is the region's focusable root. Without a target the
+                // previously focused table or search input dangles once it unmounts, and
+                // every key binding loses its key context.
+                this.bookmark_filter_input
+                    .update(cx, |input, cx| input.focus(window, cx));
             }
         });
         cx.notify();
@@ -2557,88 +2575,124 @@ impl Workbench {
             .into_any_element()
     }
 
+    /// Deduplicates agent ids and orders them by display name, then id, for the
+    /// filter dropdowns of the Sessions, Search and Bookmarks toolbars.
+    fn agent_choices(agents: impl Iterator<Item = String>) -> Vec<String> {
+        let mut choices: Vec<String> = agents.collect::<HashSet<_>>().into_iter().collect();
+        choices.sort_by(|left, right| {
+            lexmechanic_core::agents::agent_name(left)
+                .cmp(lexmechanic_core::agents::agent_name(right))
+                .then_with(|| left.cmp(right))
+        });
+        choices
+    }
+
+    /// The date toggle shared by the Sessions, Search and Bookmarks toolbars: it flips
+    /// between every date and the last 30 days, and `set_days` applies the outcome.
+    fn render_date_filter_button(
+        id: &'static str,
+        days: Option<i64>,
+        cx: &mut Context<Self>,
+        set_days: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        Button::new(id)
+            .ghost()
+            .small()
+            .label(if days.is_none() {
+                "All dates"
+            } else {
+                "30 days"
+            })
+            .on_click(cx.listener(move |this, _, _, cx| set_days(this, cx)))
+            .into_any_element()
+    }
+
+    /// The agent dropdown shared by the Sessions, Search and Bookmarks toolbars: one
+    /// item per agent present in the list plus "All agents", reported through `pick`.
+    fn render_agent_filter_button(
+        id: &'static str,
+        selected: Option<&str>,
+        choices: Vec<String>,
+        owner: WeakEntity<Self>,
+        pick: impl Fn(&mut Self, Option<String>, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        let label = selected
+            .map(lexmechanic_core::agents::agent_name)
+            .unwrap_or("All agents")
+            .to_owned();
+        Button::new(id)
+            .ghost()
+            .small()
+            .dropdown_caret(true)
+            .label(label)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.item(PopupMenuItem::new("All agents").on_click({
+                    let owner = owner.clone();
+                    let pick = pick.clone();
+                    move |_, _, cx| {
+                        let _ = owner.update(cx, |this, cx| pick(this, None, cx));
+                    }
+                }));
+                for agent in &choices {
+                    let agent = agent.clone();
+                    menu = menu.item(PopupMenuItem::new(agent.clone()).on_click({
+                        let owner = owner.clone();
+                        let pick = pick.clone();
+                        move |_, _, cx| {
+                            let _ =
+                                owner.update(cx, |this, cx| pick(this, Some(agent.clone()), cx));
+                        }
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
     fn render_search(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.entity();
+        let choices = Self::agent_choices(
+            self.sessions
+                .values()
+                .map(|session| session.candidate.key.agent.clone()),
+        );
+        let menu_owner = cx.weak_entity();
         v_flex()
             .size_full()
             .min_h_0()
-            .gap_2()
-            .pt_2()
-            .child(
-                div()
-                    .w_full()
-                    .px_2()
-                    .child(Input::new(&self.search_input).cleanable(true)),
-            )
             .child(
                 h_flex()
-                    .px_2()
+                    .p_2()
                     .gap_1()
-                    .child(
-                        Button::new("search-role")
-                            .ghost()
-                            .small()
-                            .label(match self.role_filter {
-                                None => "All roles",
-                                Some(Role::User) => "User",
-                                Some(Role::Assistant) => "Assistant",
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.role_filter = match this.role_filter {
-                                    None => Some(Role::User),
-                                    Some(Role::User) => Some(Role::Assistant),
-                                    _ => None,
-                                };
-                                this.query_local = false;
-                                this.queue_search(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("search-workspace")
-                            .ghost()
-                            .small()
-                            .label(if self.workspace_scope {
-                                "Active workspace"
+                    .child(Self::render_date_filter_button(
+                        "search-dates",
+                        self.date_filter,
+                        cx,
+                        |this, cx| {
+                            this.date_filter = if this.date_filter == Some(30) {
+                                None
                             } else {
-                                "All workspaces"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this
-                                    .tabs
-                                    .active
-                                    .as_ref()
-                                    .and_then(|key| this.sessions.get(key))
-                                    .and_then(|session| session.workspace.as_ref())
-                                    .is_some()
-                                {
-                                    this.workspace_scope = !this.workspace_scope;
-                                    this.query_local = false;
-                                    this.queue_search(cx);
-                                } else {
-                                    this.status =
-                                        "Open a conversation with a known workspace first".into();
-                                    cx.notify();
-                                }
-                            })),
-                    )
+                                Some(30)
+                            };
+                            this.query_local = false;
+                            this.queue_search(cx);
+                        },
+                    ))
+                    .child(Self::render_agent_filter_button(
+                        "search-agent",
+                        self.search_agent_filter.as_deref(),
+                        choices,
+                        menu_owner,
+                        |this, choice, cx| {
+                            this.search_agent_filter = choice;
+                            this.query_local = false;
+                            this.queue_search(cx);
+                        },
+                    ))
                     .child(
-                        Button::new("search-dates")
-                            .ghost()
-                            .small()
-                            .label(match self.date_filter {
-                                None => "All dates",
-                                Some(7) => "7 days",
-                                _ => "30 days",
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.date_filter = match this.date_filter {
-                                    None => Some(7),
-                                    Some(7) => Some(30),
-                                    _ => None,
-                                };
-                                this.query_local = false;
-                                this.queue_search(cx);
-                            })),
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.search_input).cleanable(true)),
                     ),
             )
             .child(
@@ -3530,30 +3584,19 @@ impl Render for Workbench {
             SidebarRegion::Search => self.render_search(cx),
             SidebarRegion::Bookmarks => self.render_bookmarks(cx),
             SidebarRegion::Sessions => {
-                let (agent_filter, mut agent_choices) = {
+                let (agent_filter, agent_choices) = {
                     let table = self.table.read(cx);
                     let delegate = table.delegate();
                     (
                         delegate.agent_filter.clone(),
-                        delegate
-                            .rows
-                            .iter()
-                            .map(|session| session.candidate.key.agent.clone())
-                            .collect::<HashSet<_>>()
-                            .into_iter()
-                            .collect::<Vec<_>>(),
+                        Self::agent_choices(
+                            delegate
+                                .rows
+                                .iter()
+                                .map(|session| session.candidate.key.agent.clone()),
+                        ),
                     )
                 };
-                agent_choices.sort_by(|left, right| {
-                    lexmechanic_core::agents::agent_name(left)
-                        .cmp(lexmechanic_core::agents::agent_name(right))
-                        .then_with(|| left.cmp(right))
-                });
-                let agent_label = agent_filter
-                    .as_deref()
-                    .map(lexmechanic_core::agents::agent_name)
-                    .unwrap_or("All agents")
-                    .to_owned();
                 let menu_owner = cx.weak_entity();
                 v_flex()
                     .size_full()
@@ -3562,82 +3605,45 @@ impl Render for Workbench {
                         h_flex()
                             .p_2()
                             .gap_1()
-                            .child(
-                                Button::new("date-filter")
-                                    .ghost()
-                                    .small()
-                                    .label(match self.table.read(cx).delegate().days {
-                                        None => "All dates",
-                                        _ => "30 days",
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.table.update(cx, |table, cx| {
-                                            SessionTable::update_rows(
-                                                table,
-                                                |data| {
-                                                    data.days = if data.days == Some(30) {
-                                                        None
-                                                    } else {
-                                                        Some(30)
-                                                    };
-                                                    data.refilter();
-                                                },
-                                                cx,
-                                            );
-                                        });
-                                    })),
-                            )
-                            .child(
-                                Button::new("agent-filter")
-                                    .ghost()
-                                    .small()
-                                    .dropdown_caret(true)
-                                    .label(agent_label)
-                                    .dropdown_menu(move |mut menu, _, _| {
-                                        let owner = menu_owner.clone();
-                                        menu =
-                                            menu.item(PopupMenuItem::new("All agents").on_click(
-                                                move |_, _, cx| {
-                                                    let _ = owner.update(cx, |this, cx| {
-                                                        this.table.update(cx, |table, cx| {
-                                                            SessionTable::update_rows(
-                                                                table,
-                                                                |data| {
-                                                                    data.agent_filter = None;
-                                                                    data.refilter();
-                                                                },
-                                                                cx,
-                                                            );
-                                                        });
-                                                    });
-                                                },
-                                            ));
-                                        for agent in &agent_choices {
-                                            let owner = menu_owner.clone();
-                                            let agent_id = agent.clone();
-                                            let label = lexmechanic_core::agents::agent_name(agent)
-                                                .to_owned();
-                                            menu = menu.item(PopupMenuItem::new(label).on_click(
-                                                move |_, _, cx| {
-                                                    let _ = owner.update(cx, |this, cx| {
-                                                        this.table.update(cx, |table, cx| {
-                                                            SessionTable::update_rows(
-                                                                table,
-                                                                |data| {
-                                                                    data.agent_filter =
-                                                                        Some(agent_id.clone());
-                                                                    data.refilter();
-                                                                },
-                                                                cx,
-                                                            );
-                                                        });
-                                                    });
-                                                },
-                                            ));
-                                        }
-                                        menu
-                                    }),
-                            )
+                            .child(Self::render_date_filter_button(
+                                "date-filter",
+                                self.table.read(cx).delegate().days,
+                                cx,
+                                |this, cx| {
+                                    this.table.update(cx, |table, cx| {
+                                        SessionTable::update_rows(
+                                            table,
+                                            |data| {
+                                                data.days = if data.days == Some(30) {
+                                                    None
+                                                } else {
+                                                    Some(30)
+                                                };
+                                                data.refilter();
+                                            },
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ))
+                            .child(Self::render_agent_filter_button(
+                                "agent-filter",
+                                agent_filter.as_deref(),
+                                agent_choices,
+                                menu_owner,
+                                |this, choice, cx| {
+                                    this.table.update(cx, |table, cx| {
+                                        SessionTable::update_rows(
+                                            table,
+                                            |data| {
+                                                data.agent_filter = choice;
+                                                data.refilter();
+                                            },
+                                            cx,
+                                        );
+                                    });
+                                },
+                            ))
                             .child(div().flex_1().child(Input::new(&self.filter_input))),
                     )
                     .child(

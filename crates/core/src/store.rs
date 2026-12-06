@@ -808,6 +808,7 @@ impl Store {
                  AND json_extract(s.data,'$.available')=1 AND json_extract(s.data,'$.indexed')=1
                  AND (?2 IS NULL OR m.role=?2)
                  AND (?3 IS NULL OR json_extract(s.data,'$.workspace')=?3)
+                 AND (?11 IS NULL OR substr(s.id,1,instr(s.id,':')-1)=?11)
                  AND (?5 IS NULL OR {order}>=?5)
                  AND (?10 IS NULL OR s.id IN (SELECT value FROM json_each(?10)))
                  AND (?6=0 OR ({order} IS NULL AND ?7 IS NOT NULL) OR {order}<?7
@@ -835,6 +836,7 @@ impl Store {
                     .as_ref()
                     .map(serde_json::to_string)
                     .transpose()?,
+                query.agent.as_deref(),
             ])?;
             let mut page = SearchPage::default();
             let mut last = None;
@@ -1016,6 +1018,10 @@ pub(crate) fn title_hits(
                 .workspace
                 .as_ref()
                 .is_some_and(|workspace| session.workspace.as_ref() != Some(workspace))
+            || query
+                .agent
+                .as_ref()
+                .is_some_and(|agent| session.candidate.key.agent != *agent)
             || query
                 .since
                 .is_some_and(|since| session.time(query.mode).is_none_or(|time| time < since))

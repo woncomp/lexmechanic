@@ -62,6 +62,7 @@ pub struct SearchQuery {
     pub workspace: Option<String>,
     pub role: Option<Role>,
     pub session: Option<String>,
+    pub agent: Option<String>,
     pub mode: TimeMode,
     pub since: Option<chrono::DateTime<chrono::Utc>>,
     pub members: Option<Vec<String>>,
