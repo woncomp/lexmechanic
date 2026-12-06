@@ -3566,7 +3566,6 @@ impl Render for Workbench {
                         h_flex()
                             .p_2()
                             .gap_1()
-                            .child(div().flex_1().child(Input::new(&self.filter_input)))
                             .child(
                                 Button::new("date-filter")
                                     .ghost()
@@ -3642,7 +3641,8 @@ impl Render for Workbench {
                                         }
                                         menu
                                     }),
-                            ),
+                            )
+                            .child(div().flex_1().child(Input::new(&self.filter_input))),
                     )
                     .child(
                         div()
