@@ -28,7 +28,7 @@ jobs:
             throw "Release tag must use vX.Y.Z format: $env:RELEASE_TAG"
           }
           $manifest = Get-Content -Raw -LiteralPath Cargo.toml
-          $versionMatch = [regex]::Match($manifest, '(?m)^version = "([^"]+)"$')
+          $versionMatch = [regex]::Match($manifest, '(?m)^version = "([^"]+)"\r?$')
           if (-not $versionMatch.Success) { throw 'Cannot read the workspace version from Cargo.toml.' }
           $version = $versionMatch.Groups[1].Value
           if ($env:RELEASE_TAG -ne "v$version") {
